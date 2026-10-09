@@ -14,5 +14,5 @@ export default api((event) => {
     'Content-Disposition',
     `attachment; filename*=UTF-8''${encodeURIComponent('黄金眼历史记录.csv')}`,
   )
-  return historyCsv(store.exportQuotes(query))
+  return historyCsv(store.exportQuotes(query), query.product)
 })

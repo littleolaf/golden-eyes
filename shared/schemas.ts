@@ -1,6 +1,7 @@
 /** 文件功能：通过 Zod 统一接口和表单校验；拒绝额外字段和不合法价格，错误消息保持简体中文。 */
 import { z } from 'zod'
 import { PRODUCT_CODE, PRODUCT_CODES } from './types'
+import { calendarDay, validCalendarDay } from './dates'
 export const productSchema = z.enum(PRODUCT_CODES, { error: '请选择有效的黄金产品。' })
 export const productQuerySchema = z
   .object({ product: productSchema.default(PRODUCT_CODE) })
@@ -76,5 +77,22 @@ export const historySchema = z
       .transform((value) => value === 'true' || value === '1'),
     view: z.enum(['list', 'chart']).default('list'),
     format: z.enum(['json', 'csv']).default('json'),
+  })
+  .strict()
+const cleanupFields = {
+  product: z.union([productSchema, z.literal('all')]),
+  before: z
+    .string()
+    .refine(validCalendarDay, '请选择有效的清理日期。')
+    .refine((value) => value <= calendarDay(), '清理日期不能晚于今天。'),
+  includeCompletedNotifications: z.boolean().default(false),
+}
+export const cleanupPreviewSchema = z.object(cleanupFields).strict()
+export const cleanupSchema = z
+  .object({
+    ...cleanupFields,
+    confirmed: z.literal(true, { error: '请先预览并确认清理范围。' }),
+    expectedQuoteCount: z.number().int().nonnegative(),
+    expectedNotificationCount: z.number().int().nonnegative(),
   })
   .strict()

@@ -111,6 +111,9 @@ export interface HistoryResponse {
   total: number
   page: number
   pageSize: number
+  from?: string
+  to?: string
+  observedUntil?: string | null
 }
 export interface NotificationsResponse {
   product?: ProductCode
@@ -118,4 +121,40 @@ export interface NotificationsResponse {
   total: number
   page: number
   pageSize: number
+}
+export type HistoryPreset = 'week' | 'month' | 'year' | 'threeYears' | 'fiveYears' | 'all'
+export interface StorageStats {
+  totalBytes: number
+  databaseBytes: number
+  auxiliaryBytes: number
+  reusableBytes: number
+  quoteCount: number
+  notificationCount: number
+  products: {
+    product: ProductCode
+    count: number
+    oldestAt: string | null
+    newestAt: string | null
+  }[]
+  checkedAt: string
+}
+export interface HistoryCleanupFilter {
+  product: ProductCode | 'all'
+  before: string
+  includeCompletedNotifications: boolean
+}
+export interface HistoryCleanupPreview extends HistoryCleanupFilter {
+  quoteCount: number
+  notificationCount: number
+  protectedQuoteCount: number
+}
+export interface HistoryCleanupInput extends HistoryCleanupFilter {
+  confirmed: true
+  expectedQuoteCount: number
+  expectedNotificationCount: number
+}
+export interface HistoryCleanupResult {
+  deletedQuoteCount: number
+  deletedNotificationCount: number
+  stats: StorageStats
 }

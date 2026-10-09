@@ -77,7 +77,25 @@ beforeEach(() => {
 })
 afterEach(async () => {
   for (const app of apps) await app.close()
+  vi.unstubAllEnvs()
   rmSync(directory, { recursive: true, force: true })
+})
+
+describe('后台采集启动设置', () => {
+  it.each([
+    { name: '开发环境默认开启', mode: 'development', flag: undefined, enabled: true },
+    { name: '生产环境默认开启', mode: 'production', flag: undefined, enabled: true },
+    { name: '启动配置明确开启', mode: 'development', flag: 'true', enabled: true },
+    { name: '启动配置明确关闭', mode: 'development', flag: 'false', enabled: false },
+  ])('$name，并保留设置页的暂停选择', ({ mode, flag, enabled }) => {
+    vi.stubEnv('NODE_ENV', mode)
+    vi.stubEnv('GOLDEN_EYES_SCHEDULER_ENABLED', flag)
+    const app = makeApp({ automaticCollection: undefined })
+    expect(app.overview().monitor.automaticCollectionAvailable).toBe(enabled)
+    expect(app.overview().monitor.active).toBe(enabled)
+    app.store.updateSettings({ monitoringEnabled: false }, app.timestamp())
+    expect(app.overview().monitor.active).toBe(false)
+  })
 })
 
 describe('采集和提醒完整流程', () => {
@@ -100,7 +118,7 @@ describe('采集和提醒完整流程', () => {
       triggered.push(send.mock.calls.length > before)
     }
     expect(triggered).toEqual([true, false, true, true, false])
-    expect(app.store.quoteCount()).toBe(6)
+    expect(app.store.quoteCount()).toBe(5)
     expect(app.store.notifications().rows.every((event) => event.status === 'sent')).toBe(true)
     expect(
       new Set(app.store.notifications().rows.map((event) => `${event.ruleId}:${event.quoteId}`))
@@ -327,11 +345,11 @@ describe('调度、历史和持久化', () => {
     await Promise.resolve()
     complete(prices(90500))
     await second
-    expect(app.store.quoteCount()).toBe(2)
+    expect(app.store.quoteCount()).toBe(1)
     await app.close()
     const restarted = makeApp()
     await expect(restarted.collect('manual')).resolves.toMatchObject(prices(90500))
-    expect(restarted.store.quoteCount()).toBe(3)
+    expect(restarted.store.quoteCount()).toBe(1)
   })
   it('暂停和改变频率即时持久化，重启恢复且到期只追赶一次', async () => {
     const first = makeApp()
@@ -352,14 +370,14 @@ describe('调度、历史和持久化', () => {
     expect(collector).toHaveBeenCalledTimes(2)
     expect(restarted.overview().monitor.nextRunAt).toBeNull()
   })
-  it('查询包含所有样本，仅看变价跨筛选边界比较，导出中文列', () => {
+  it('如意金仅保存变价，仅看变价跨筛选边界比较，导出中文列', () => {
     const app = makeApp()
     app.store.commitQuote(prices(90500), 'scheduled', app.timestamp())
     clock += 60000
     app.store.commitQuote(prices(90500), 'scheduled', app.timestamp())
     clock += 60000
     app.store.commitQuote(prices(90400), 'scheduled', app.timestamp())
-    expect(app.store.history(allHistory).total).toBe(3)
+    expect(app.store.history(allHistory).total).toBe(2)
     expect(app.store.history({ ...allHistory, onlyChanged: true }).total).toBe(2)
     expect(
       app.store.history({ ...allHistory, from: '2026-10-08T00:00:30.000Z', onlyChanged: true })
@@ -388,15 +406,22 @@ describe('调度、历史和持久化', () => {
         ),
         'scheduled',
         app.timestamp(),
+        ACCUMULATION_PRODUCT_CODE,
       )
     }
-    const result = app.store.history({ ...allHistory, view: 'chart' })
+    const result = app.store.history({
+      ...allHistory,
+      product: ACCUMULATION_PRODUCT_CODE,
+      view: 'chart',
+    })
     expect(result.total).toBe(1500)
     expect(result.rows.length).toBeLessThan(1500)
     expect(result.rows.some((row) => row.buyPriceCents === 11111)).toBe(true)
     expect(result.rows.some((row) => row.buyPriceCents === 99999)).toBe(true)
     expect(result.rows.some((row) => row.redeemPriceCents === 10101)).toBe(true)
-    expect(app.store.exportQuotes(allHistory)).toHaveLength(1500)
+    expect(
+      app.store.exportQuotes({ ...allHistory, product: ACCUMULATION_PRODUCT_CODE }),
+    ).toHaveLength(1500)
   })
   it('十进制输入准确转换成整数分', () => {
     expect(parsePriceInput('909.19')).toBe(90919)

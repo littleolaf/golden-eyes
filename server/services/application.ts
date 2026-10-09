@@ -12,6 +12,7 @@ import {
   type GoldQuote,
   type Overview,
   type QuoteSource,
+  type HistoryCleanupInput,
 } from '../../shared/types'
 interface ApplicationOptions {
   databasePath?: string
@@ -48,11 +49,9 @@ export class Application {
     this.collector = options.collector ?? createIcbcCollector()
     this.mailer = options.mailer ?? new SmtpMailer()
     this.now = options.now ?? (() => new Date())
+    // 开发与生产环境均默认启用；显式关闭或测试注入仍可暂停后台采集。
     this.automaticCollection =
-      options.automaticCollection ??
-      (process.env.GOLDEN_EYES_SCHEDULER_ENABLED
-        ? process.env.GOLDEN_EYES_SCHEDULER_ENABLED === 'true'
-        : process.env.NODE_ENV === 'production')
+      options.automaticCollection ?? process.env.GOLDEN_EYES_SCHEDULER_ENABLED !== 'false'
     this.store.recoverInterruptedMail()
     this.store.ensureSchedule(this.timestamp())
   }
@@ -199,6 +198,20 @@ export class Application {
     }, TICK_INTERVAL)
     this.interval.unref()
     void this.tick().catch(() => console.error('后台任务初始化失败。'))
+  }
+  /** 清理与整理只在采集、邮件任务空闲时进行；不启动或改变后台调度。 */
+  private ensureStorageIdle(): void {
+    if (this.closing) throw new AppError('SHUTTING_DOWN', '服务正在停止，请稍后再试。', 503)
+    if (this.collection || this.mailQueue || this.testingEmail)
+      throw new AppError('STORAGE_BUSY', '正在查价或处理邮件，请稍后再管理数据。', 409)
+  }
+  cleanupHistory(input: HistoryCleanupInput) {
+    this.ensureStorageIdle()
+    return this.store.cleanupHistory(input)
+  }
+  compactStorage() {
+    this.ensureStorageIdle()
+    return this.store.compactStorage()
   }
   /** 测试邮件仅确认服务器接受；一分钟冷却防止连续点击重复发送。 */
   async sendTestEmail(): Promise<void> {

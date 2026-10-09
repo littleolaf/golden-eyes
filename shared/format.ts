@@ -16,6 +16,12 @@ export function formatPrice(cents?: number | null): string {
         cents / 100,
       )
 }
+export function formatBytes(bytes: number): string {
+  const units = ['字节', '千字节', '兆字节', '吉字节', '太字节']
+  const index =
+    bytes > 0 ? Math.min(units.length - 1, Math.floor(Math.log(bytes) / Math.log(1024))) : 0
+  return `${new Intl.NumberFormat('zh-CN', { maximumFractionDigits: 1 }).format(bytes / 1024 ** index)} ${units[index]}`
+}
 export function formatTime(value?: string | null, short = false): string {
   if (!value) return '—'
   return new Intl.DateTimeFormat('zh-CN', {

@@ -1,4 +1,4 @@
-<!-- 文件功能：保存采集与邮件设置、保留或清除密码并发送测试邮件；密码不从服务端回填，提交失败保留表单。 -->
+<!-- 文件功能：保存采集与邮件设置，展示独立的数据管理；密码不回填，失败保留表单，清理与设置保存分开。 -->
 <script setup lang="ts">
 import { mdiContentSaveOutline, mdiEmailOutline } from '@mdi/js'
 import type { AppSettings, Overview, SettingsInput } from '../../shared/types'
@@ -109,7 +109,7 @@ async function sendTestEmail() {
 </script>
 <template>
   <div class="page-stack">
-    <PageHeading title="系统设置" description="调整查价节奏，配置你的邮件通知。" />
+    <PageHeading title="系统设置" description="调整查价节奏，管理邮件通知和历史数据。" />
     <v-alert v-if="settings.error.value" type="error" variant="tonal">
       设置暂时无法读取，请重试后再保存。
       <v-btn variant="text" @click="settings.refresh()">重新读取</v-btn>
@@ -120,7 +120,7 @@ async function sendTestEmail() {
         <div class="section-heading">
           <div>
             <h2>自动查价</h2>
-            <p>同时记录积存金与如意金积存，每次成功报价都会保存。</p>
+            <p>积存金保存每次采集；如意金积存只保存买入价或赎回价变化的报价。</p>
           </div>
         </div>
         <div class="form-grid">
@@ -146,7 +146,7 @@ async function sendTestEmail() {
           variant="tonal"
           class="mt-4"
         >
-          当前运行环境未启用后台自动采集。保存开关后仍可手动查价；启用方式见启动说明。
+          后台采集已在启动配置中关闭。开启启动配置并重启服务后，监控开关才会生效；立即查价仍可使用。
         </v-alert>
         <p class="small muted mt-4">
           修改频率或重新启用后重新计算下次查价时间，服务重启会恢复已保存的调度状态。
@@ -252,5 +252,6 @@ async function sendTestEmail() {
         </v-btn>
       </div>
     </form>
+    <StorageManager />
   </div>
 </template>

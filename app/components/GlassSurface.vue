@@ -1,4 +1,4 @@
-<!-- 文件功能：将 Liquid Glass 的分通道折射、高光与弹性效果适配到 Vue；文字独立于背景滤镜。授权说明见 docs/第三方许可/liquid-glass-react.txt。 -->
+<!-- 文件功能：参照 Liquid Glass 的位移、分通道色散和指针弹性，在导航本体采样背景；中心磨砂、边缘折射与前景文字分开处理。blur 调节中心模糊，elasticity 调节轻微移动，授权见 docs/第三方许可/liquid-glass-react.txt。 -->
 <script setup lang="ts">
 import { createGlassMaps, type GlassMaps } from '../utils/liquidGlass'
 const props = withDefaults(
@@ -11,10 +11,10 @@ const props = withDefaults(
   }>(),
   {
     cornerRadius: 28,
-    displacementScale: 64,
+    displacementScale: 48,
     aberrationIntensity: 2,
-    blur: 3,
-    elasticity: 0.035,
+    blur: 20,
+    elasticity: 0.12,
   },
 )
 const filterId = `glass-${useId().replaceAll(':', '')}`
@@ -42,8 +42,8 @@ const surfaceStyle = computed(() => {
     '--glass-light-y': `${50 + pointer.y * 45}%`,
     '--glass-translate-x': `${x * 20}px`,
     '--glass-translate-y': `${y * 20}px`,
-    '--glass-scale-x': 1 + Math.abs(x) * 0.16 - Math.abs(y) * 0.08,
-    '--glass-scale-y': 1 + Math.abs(y) * 0.16 - Math.abs(x) * 0.08,
+    '--glass-scale-x': 1 + Math.abs(x) * 0.08 - Math.abs(y) * 0.04,
+    '--glass-scale-y': 1 + Math.abs(y) * 0.08 - Math.abs(x) * 0.04,
   }
 })
 /** 依据实际布局生成圆角镜片；不支持折射时保留磨砂背景和边缘高光。 */
@@ -81,11 +81,11 @@ function updateMotion() {
   if (reducedMotion.value) resetPointer()
 }
 onMounted(() => {
-  // 参考项目的 SVG 背景折射以 Chromium 为主；Safari、Firefox 使用兼容背景。
+  // Chromium 支持在导航本体的 backdrop-filter 中直接使用 SVG；其他浏览器保持普通背景模糊。
   refractionEnabled.value =
     /Chrome|Chromium|Edg\//.test(navigator.userAgent) &&
     !/CriOS|EdgiOS|Firefox|FxiOS/.test(navigator.userAgent) &&
-    CSS.supports('backdrop-filter', 'blur(1px)')
+    CSS.supports('backdrop-filter', 'url(#glass-support)')
   motionQuery = matchMedia('(prefers-reduced-motion: reduce)')
   motionQuery.addEventListener('change', updateMotion)
   updateMotion()
@@ -150,6 +150,8 @@ onBeforeUnmount(() => {
             preserveAspectRatio="none"
             result="edge-mask"
           />
+          <!-- 中心直接模糊真实背景；边缘保留较清晰的位移，形成透光镜片的厚度。 -->
+          <feGaussianBlur in="SourceGraphic" :stdDeviation="blur" result="frosted-background" />
           <feDisplacementMap
             in="SourceGraphic"
             in2="displacement"
@@ -194,15 +196,21 @@ onBeforeUnmount(() => {
           />
           <feBlend in="green" in2="blue" mode="screen" result="green-blue" />
           <feBlend in="red" in2="green-blue" mode="screen" result="chromatic" />
-          <feGaussianBlur in="chromatic" stdDeviation="0.2" result="soft-chromatic" />
+          <feGaussianBlur in="chromatic" stdDeviation="3" result="soft-chromatic" />
           <feComposite in="soft-chromatic" in2="edge-mask" operator="in" result="refracted-edge" />
           <feComponentTransfer in="edge-mask" result="center-mask">
             <feFuncA type="table" tableValues="1 0" />
           </feComponentTransfer>
-          <feComposite in="SourceGraphic" in2="center-mask" operator="in" result="clean-center" />
+          <feComposite
+            in="frosted-background"
+            in2="center-mask"
+            operator="in"
+            result="frosted-center"
+          />
+          <!-- 遮罩互补相加，保持整层不透明，避免过渡区露出未经模糊的原背景。 -->
           <feComposite
             in="refracted-edge"
-            in2="clean-center"
+            in2="frosted-center"
             operator="arithmetic"
             k1="0"
             k2="1"
@@ -212,10 +220,9 @@ onBeforeUnmount(() => {
         </filter>
       </defs>
     </svg>
-    <div class="glass-backdrop" aria-hidden="true" />
     <div class="glass-tint" aria-hidden="true" />
-    <div class="glass-rim glass-rim-screen" aria-hidden="true" />
-    <div class="glass-rim glass-rim-overlay" aria-hidden="true" />
+    <div class="glass-bevel" aria-hidden="true" />
+    <div class="glass-rim" aria-hidden="true" />
     <div class="glass-glint" aria-hidden="true" />
     <div class="glass-content"><slot /></div>
   </div>

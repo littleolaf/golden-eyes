@@ -1,5 +1,10 @@
 /** 文件功能：把北京时间日期范围转换为 UTC 左闭右开区间，并输出可由表格软件读取的中文 CSV。 */
-import type { GoldQuote, HistoryQuery } from '../../shared/types'
+import {
+  PRODUCT_CODE,
+  type ProductCode,
+  type GoldQuote,
+  type HistoryQuery,
+} from '../../shared/types'
 import { formatTime, productName } from '../../shared/format'
 import { AppError } from '../services/errors'
 
@@ -27,16 +32,23 @@ export function normalizeHistory(query: HistoryQuery): HistoryQuery {
   if (from && to && from >= to) throw new AppError('INVALID_RANGE', '开始日期不能晚于结束日期。')
   return { ...query, from, to }
 }
-export function historyCsv(rows: GoldQuote[]): string {
+export function historyCsv(
+  rows: GoldQuote[],
+  product: ProductCode = rows[0]?.product ?? PRODUCT_CODE,
+): string {
+  const ruyi = product === PRODUCT_CODE
   const cells = rows.map((row) => [
     productName(row.product),
     formatTime(row.collectedAt),
     (row.buyPriceCents / 100).toFixed(2),
     (row.redeemPriceCents / 100).toFixed(2),
-    ((row.buyPriceCents - row.redeemPriceCents) / 100).toFixed(2),
-    row.regularPriceCents == null ? '' : (row.regularPriceCents / 100).toFixed(2),
-    row.highPriceCents == null ? '' : (row.highPriceCents / 100).toFixed(2),
-    row.lowPriceCents == null ? '' : (row.lowPriceCents / 100).toFixed(2),
+    ...(ruyi
+      ? [((row.buyPriceCents - row.redeemPriceCents) / 100).toFixed(2)]
+      : [
+          row.regularPriceCents == null ? '' : (row.regularPriceCents / 100).toFixed(2),
+          row.highPriceCents == null ? '' : (row.highPriceCents / 100).toFixed(2),
+          row.lowPriceCents == null ? '' : (row.lowPriceCents / 100).toFixed(2),
+        ]),
     row.source === 'manual' ? '手动查价' : '自动查价',
   ])
   return (
@@ -47,10 +59,9 @@ export function historyCsv(rows: GoldQuote[]): string {
         '采集时间（北京时间）',
         '买入价（元/克）',
         '赎回价（元/克）',
-        '价差（元/克）',
-        '定期积存价（元/克）',
-        '当日最高价（元/克）',
-        '当日最低价（元/克）',
+        ...(ruyi
+          ? ['价差（元/克）']
+          : ['定期积存价（元/克）', '当日最高价（元/克）', '当日最低价（元/克）']),
         '采集方式',
       ],
       ...cells,

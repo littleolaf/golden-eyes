@@ -16,6 +16,12 @@ const links = [
   { to: '/settings', label: '系统设置', icon: mdiCogOutline },
 ]
 const route = useRoute()
+const activeLink = computed(() =>
+  Math.max(
+    0,
+    links.findIndex((link) => route.path === link.to),
+  ),
+)
 const { isDark, toggleTheme } = useThemePreference()
 const { toast } = useFeedback()
 </script>
@@ -23,7 +29,13 @@ const { toast } = useFeedback()
   <div class="app-shell">
     <a class="skip-link" href="#main-content">跳转到主要内容</a>
     <header class="site-header">
-      <GlassSurface class="header-glass" :corner-radius="999" :displacement-scale="56" :blur="4">
+      <GlassSurface
+        class="header-glass"
+        :corner-radius="999"
+        :displacement-scale="48"
+        :blur="22"
+        :elasticity="0.12"
+      >
         <div class="header-inner">
           <NuxtLink to="/" class="brand" aria-label="黄金眼首页">
             <svg viewBox="0 0 40 40" aria-hidden="true">
@@ -37,7 +49,8 @@ const { toast } = useFeedback()
             </svg>
             <span>黄金眼</span>
           </NuxtLink>
-          <nav class="desktop-nav" aria-label="主要导航">
+          <nav class="desktop-nav" aria-label="主要导航" :style="{ '--nav-active': activeLink }">
+            <span class="desktop-nav-indicator" aria-hidden="true" />
             <NuxtLink
               v-for="link in links"
               :key="link.to"
@@ -66,7 +79,13 @@ const { toast } = useFeedback()
       <span>价格单位：元/克 · 时间：北京时间</span>
     </footer>
     <nav class="mobile-nav" aria-label="主要导航">
-      <GlassSurface :corner-radius="28" :displacement-scale="48" :blur="6" :elasticity="0">
+      <GlassSurface
+        class="navigation-glass"
+        :corner-radius="28"
+        :displacement-scale="36"
+        :blur="22"
+        :elasticity="0"
+      >
         <div class="mobile-nav-inner">
           <NuxtLink
             v-for="link in links"

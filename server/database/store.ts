@@ -1,11 +1,12 @@
 /** 文件功能：五张表的数据访问层；输入为校验后的业务数据，输出不含邮件密码；事务保证报价、事件与起点同步。 */
 import Database from 'better-sqlite3'
-import { mkdirSync } from 'node:fs'
+import { mkdirSync, statSync } from 'node:fs'
 import { dirname } from 'node:path'
 import { migrations } from './migrations'
 import { AppError } from '../services/errors'
 import { monitoredPrice, shouldNotify } from '../services/alert-engine'
 import { ruleConditionLabel } from '../../shared/format'
+import { dayBoundary } from '../../shared/dates'
 import {
   PRODUCT_CODE,
   PRODUCTS,
@@ -21,6 +22,11 @@ import {
   type QuoteSource,
   type RuleInput,
   type SettingsInput,
+  type StorageStats,
+  type HistoryCleanupFilter,
+  type HistoryCleanupPreview,
+  type HistoryCleanupInput,
+  type HistoryCleanupResult,
 } from '../../shared/types'
 
 export type PrivateSettings = Omit<AppSettings, 'smtpPasswordConfigured'> & { smtpPassword: string }
@@ -243,7 +249,7 @@ export class Store {
       this.cancelUnsent(id)
     })()
   }
-  /** 一笔事务保存本次成功样本、唯一规则事件和所有有效比较起点；相同报价仍写入历史。 */
+  /** 如意金只保存双价格变动，积存金保存每次采集；成功状态、提醒事件和起点仍在同一事务更新。 */
   commitQuote(
     prices: CollectedQuote,
     source: QuoteSource,
@@ -251,22 +257,30 @@ export class Store {
     product: ProductCode = PRODUCT_CODE,
   ): GoldQuote {
     return this.db.transaction(() => {
-      const quoteId = Number(
-        this.db
-          .prepare(
-            'INSERT INTO gold_quotes(product,buy_price_cents,redeem_price_cents,regular_price_cents,high_price_cents,low_price_cents,collected_at,source) VALUES(?,?,?,?,?,?,?,?)',
+      const previous = this.latestQuote(product)
+      const unchanged =
+        product === PRODUCT_CODE &&
+        previous &&
+        previous.buyPriceCents === prices.buyPriceCents &&
+        previous.redeemPriceCents === prices.redeemPriceCents
+      const quoteId = unchanged
+        ? previous.id
+        : Number(
+            this.db
+              .prepare(
+                'INSERT INTO gold_quotes(product,buy_price_cents,redeem_price_cents,regular_price_cents,high_price_cents,low_price_cents,collected_at,source) VALUES(?,?,?,?,?,?,?,?)',
+              )
+              .run(
+                product,
+                prices.buyPriceCents,
+                prices.redeemPriceCents,
+                prices.regularPriceCents ?? null,
+                prices.highPriceCents ?? null,
+                prices.lowPriceCents ?? null,
+                now,
+                source,
+              ).lastInsertRowid,
           )
-          .run(
-            product,
-            prices.buyPriceCents,
-            prices.redeemPriceCents,
-            prices.regularPriceCents ?? null,
-            prices.highPriceCents ?? null,
-            prices.lowPriceCents ?? null,
-            now,
-            source,
-          ).lastInsertRowid,
-      )
       const settings = this.getPrivateSettings()
       const rules = this.db
         .prepare(
@@ -404,13 +418,134 @@ export class Store {
           limit: query.pageSize,
           offset: (query.page - 1) * query.pageSize,
         }) as GoldQuote[]
-    return { product: query.product, rows, total, page: query.page, pageSize: query.pageSize }
+    const observedUntil = this.getMonitor(query.product).lastSuccessAt
+    if (
+      query.view === 'chart' &&
+      query.product === PRODUCT_CODE &&
+      query.from &&
+      (rows.length || (observedUntil && observedUntil >= query.from))
+    ) {
+      const anchor = this.db
+        .prepare(
+          `SELECT ${quoteColumns} FROM gold_quotes WHERE product=? AND collected_at<? ORDER BY collected_at DESC,id DESC LIMIT 1`,
+        )
+        .get(query.product, query.from) as GoldQuote | undefined
+      if (anchor) rows.unshift(anchor)
+    }
+    return {
+      product: query.product,
+      rows,
+      total,
+      page: query.page,
+      pageSize: query.pageSize,
+      from: query.from,
+      to: query.to,
+      observedUntil,
+    }
   }
   exportQuotes(query: HistoryQuery): GoldQuote[] {
     const { where, params } = this.historyFilter(query)
     return this.db
       .prepare(`SELECT ${quoteColumns} FROM gold_quotes q ${where} ORDER BY collected_at,id`)
       .all(params) as GoldQuote[]
+  }
+  /** 统计实际主文件与日志占用、可复用页和两种产品记录范围；读取不执行整理或清理。 */
+  storageStats(): StorageStats {
+    const pageSize = this.db.pragma('page_size', { simple: true }) as number
+    const memory = this.db.name === ':memory:'
+    const fileSize = (suffix = '') =>
+      statSync(`${this.db.name}${suffix}`, { throwIfNoEntry: false })?.size ?? 0
+    const databaseBytes = memory
+      ? (this.db.pragma('page_count', { simple: true }) as number) * pageSize
+      : fileSize()
+    const auxiliaryBytes = memory ? 0 : fileSize('-wal') + fileSize('-shm')
+    const products = PRODUCTS.map(({ code }) => ({
+      product: code,
+      ...(this.db
+        .prepare(
+          'SELECT COUNT(*) AS count, MIN(collected_at) AS oldestAt, MAX(collected_at) AS newestAt FROM gold_quotes WHERE product=?',
+        )
+        .get(code) as { count: number; oldestAt: string | null; newestAt: string | null }),
+    }))
+    return {
+      totalBytes: databaseBytes + auxiliaryBytes,
+      databaseBytes,
+      auxiliaryBytes,
+      reusableBytes: (this.db.pragma('freelist_count', { simple: true }) as number) * pageSize,
+      quoteCount: products.reduce((sum, item) => sum + item.count, 0),
+      notificationCount: (
+        this.db.prepare('SELECT COUNT(*) AS count FROM alert_events').get() as { count: number }
+      ).count,
+      products,
+      checkedAt: new Date().toISOString(),
+    }
+  }
+  /** 保留每种产品最后一笔；带提醒关联的报价只在对应已结束记录被一并清理时可删除。 */
+  private cleanupScope(input: HistoryCleanupFilter) {
+    const params = {
+      before: dayBoundary(input.before),
+      product: input.product,
+      includeEvents: Number(input.includeCompletedNotifications),
+      latestFirst: this.latestQuote(PRODUCTS[0].code)?.id ?? -1,
+      latestSecond: this.latestQuote(PRODUCTS[1].code)?.id ?? -1,
+    }
+    const productClause = input.product === 'all' ? '' : ' AND q.product=@product'
+    const eventClause = input.product === 'all' ? '' : ' AND e.product=@product'
+    const older = `q.collected_at < @before${productClause}`
+    const completed = `e.created_at < @before AND e.status IN ('sent','cancelled')${eventClause}`
+    // quote_id 为非空字段；一次构造保留编号，避免每一条旧报价重复扫描通知表。
+    const removable = `${older} AND q.id NOT IN (@latestFirst,@latestSecond) AND q.id NOT IN (SELECT e.quote_id FROM alert_events e WHERE NOT (@includeEvents=1 AND ${completed}))`
+    return { params, older, completed, removable }
+  }
+  /** 只读计算可清理及受保护条数，供确认弹窗展示；不删除或整理任何数据。 */
+  previewCleanup(input: HistoryCleanupFilter): HistoryCleanupPreview {
+    const { params, older, completed, removable } = this.cleanupScope(input)
+    const count = (sql: string) => (this.db.prepare(sql).get(params) as { count: number }).count
+    const quoteCount = count(`SELECT COUNT(*) AS count FROM gold_quotes q WHERE ${removable}`)
+    return {
+      product: input.product,
+      before: input.before,
+      includeCompletedNotifications: input.includeCompletedNotifications,
+      quoteCount,
+      notificationCount: input.includeCompletedNotifications
+        ? count(`SELECT COUNT(*) AS count FROM alert_events e WHERE ${completed}`)
+        : 0,
+      protectedQuoteCount:
+        count(`SELECT COUNT(*) AS count FROM gold_quotes q WHERE ${older}`) - quoteCount,
+    }
+  }
+  /** 事务内重新校对预览条数；有变化则要求重预览，删除不改规则、起点、配置或调度。 */
+  cleanupHistory(input: HistoryCleanupInput): HistoryCleanupResult {
+    if (input.confirmed !== true)
+      throw new AppError('CLEANUP_NOT_CONFIRMED', '请先预览并确认清理范围。')
+    const result = this.db.transaction(() => {
+      const preview = this.previewCleanup(input)
+      if (
+        preview.quoteCount !== input.expectedQuoteCount ||
+        preview.notificationCount !== input.expectedNotificationCount
+      )
+        throw new AppError('CLEANUP_CHANGED', '数据已变化，请重新预览后再确认清理。', 409)
+      const { params, completed, removable } = this.cleanupScope(input)
+      const deletedNotificationCount = input.includeCompletedNotifications
+        ? this.db.prepare(`DELETE FROM alert_events AS e WHERE ${completed}`).run(params).changes
+        : 0
+      const deletedQuoteCount = this.db
+        .prepare(`DELETE FROM gold_quotes AS q WHERE ${removable}`)
+        .run(params).changes
+      return { deletedQuoteCount, deletedNotificationCount }
+    })()
+    return { ...result, stats: this.storageStats() }
+  }
+  /** 删除后的空页可继续复用；用户主动整理时才重建主文件并收回日志空间。 */
+  compactStorage(): StorageStats {
+    if (this.db.name !== ':memory:') {
+      const checkpoint = this.db.pragma('wal_checkpoint(TRUNCATE)') as { busy: number }[]
+      if (checkpoint.some((item) => item.busy))
+        throw new AppError('STORAGE_BUSY', '数据正在被使用，请稍后再整理存储。', 409)
+    }
+    this.db.exec('VACUUM')
+    if (this.db.name !== ':memory:') this.db.pragma('wal_checkpoint(TRUNCATE)')
+    return this.storageStats()
   }
   notifications(page = 1, pageSize = 30, product?: ProductCode): NotificationsResponse {
     const where = product ? 'WHERE product=?' : ''

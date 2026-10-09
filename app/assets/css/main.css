@@ -7,9 +7,11 @@
   --gold: #8c6b2f;
   --border: #dde2e9;
   --soft: #edf0f4;
-  --glass: rgba(255, 255, 255, 0.74);
-  --glass-center: rgba(255, 255, 255, 0.54);
-  --glass-edge: rgba(255, 255, 255, 0.12);
+  --glass: rgba(255, 255, 255, 0.72);
+  --glass-center: rgba(255, 255, 255, 0.48);
+  --glass-edge: rgba(255, 255, 255, 0.24);
+  --glass-highlight: rgba(255, 255, 255, 0.72);
+  --glass-indicator: rgba(255, 255, 255, 0.72);
   --glass-shadow: rgba(25, 33, 45, 0.08);
   --glass-ribbon: rgba(184, 147, 78, 0.28);
   --success: #276a50;
@@ -26,9 +28,11 @@
   --gold: #d8c295;
   --border: #3a4350;
   --soft: #2a313b;
-  --glass: rgba(32, 38, 46, 0.8);
-  --glass-center: rgba(32, 38, 46, 0.64);
-  --glass-edge: rgba(32, 38, 46, 0.24);
+  --glass: rgba(32, 38, 46, 0.82);
+  --glass-center: rgba(32, 38, 46, 0.68);
+  --glass-edge: rgba(32, 38, 46, 0.4);
+  --glass-highlight: rgba(255, 255, 255, 0.2);
+  --glass-indicator: rgba(74, 83, 98, 0.5);
   --glass-shadow: rgba(0, 0, 0, 0.25);
   --glass-ribbon: rgba(216, 194, 149, 0.24);
   --success: #8bd1b0;
@@ -66,7 +70,7 @@ button {
 button:focus-visible,
 a:focus-visible,
 input:focus-visible,
-[tabindex]:focus-visible {
+[tabindex]:not([tabindex='-1']):focus-visible {
   outline: 2px solid var(--gold);
   outline-offset: 5px;
 }
@@ -146,10 +150,27 @@ h3 {
   color: var(--gold);
 }
 .desktop-nav {
-  display: flex;
-  gap: 8px;
+  position: relative;
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  padding: 4px;
+}
+.desktop-nav-indicator {
+  position: absolute;
+  top: 4px;
+  bottom: 4px;
+  left: 4px;
+  width: calc((100% - 8px) / 4);
+  border-radius: 999px;
+  background: var(--glass-indicator);
+  box-shadow: 0 2px 8px var(--glass-shadow);
+  transform: translateX(calc(var(--nav-active, 0) * 100%));
+  transition: transform 0.3s cubic-bezier(0.22, 1, 0.36, 1);
+  pointer-events: none;
 }
 .desktop-nav a {
+  position: relative;
+  text-align: center;
   padding: 10px 18px;
   min-height: 44px;
   font-size: 15px;
@@ -159,9 +180,11 @@ h3 {
     background 0.18s,
     color 0.18s;
 }
-.desktop-nav a.active,
+.desktop-nav a.active {
+  color: var(--ink);
+}
 .desktop-nav a:hover {
-  background: var(--soft);
+  background: color-mix(in srgb, var(--glass-indicator) 60%, transparent);
   color: var(--ink);
 }
 .theme-button {
@@ -179,28 +202,20 @@ h3 {
   right: 0;
   width: min(760px, 70vw);
   height: 580px;
-  background:
-    radial-gradient(ellipse at 80% 45%, var(--glass-ribbon), transparent 62%),
-    repeating-linear-gradient(
-      124deg,
-      transparent 0 64px,
-      var(--glass-ribbon) 65px 66px,
-      transparent 67px 114px
-    );
+  background: radial-gradient(ellipse at 80% 45%, var(--glass-ribbon), transparent 62%);
+  opacity: 0.35;
   pointer-events: none;
 }
-/* 背景、透明镀层、双重镜面高光和文字分别绘制，文字不进入折射滤镜。 */
+/* 背景滤镜直接作用于导航本体，避免子层采样被层叠隔开；SVG 分开处理磨砂中心和折射边缘。 */
 .glass-surface {
   position: relative;
   z-index: 0;
   overflow: hidden;
-  border: 1px solid color-mix(in srgb, var(--border) 68%, transparent);
   border-radius: var(--glass-radius, 28px);
-  background: transparent;
-  box-shadow:
-    0 12px 40px var(--glass-shadow),
-    inset 0 1px 0 #ffffff66,
-    inset 0 -1px 0 #ffffff18;
+  background: var(--glass);
+  -webkit-backdrop-filter: blur(var(--glass-blur, 16px)) saturate(135%);
+  backdrop-filter: blur(var(--glass-blur, 16px)) saturate(135%);
+  box-shadow: 0 8px 28px var(--glass-shadow);
   transform: translate(var(--glass-translate-x, 0), var(--glass-translate-y, 0))
     scale(var(--glass-scale-x, 1), var(--glass-scale-y, 1));
   transition:
@@ -213,23 +228,18 @@ h3 {
   left: 0;
   pointer-events: none;
 }
-.glass-backdrop {
-  position: absolute;
-  inset: 0;
-  z-index: 0;
-  border-radius: inherit;
-  background: var(--glass);
-  -webkit-backdrop-filter: blur(12px) saturate(140%);
-  backdrop-filter: blur(12px) saturate(140%);
-  pointer-events: none;
+.glass-surface.refractive {
+  -webkit-backdrop-filter: saturate(135%) var(--glass-refraction);
+  backdrop-filter: saturate(135%) var(--glass-refraction);
 }
-.glass-surface.refractive .glass-backdrop {
-  background: transparent;
-  filter: var(--glass-refraction);
-  -webkit-backdrop-filter: blur(var(--glass-blur)) saturate(140%);
-  backdrop-filter: blur(var(--glass-blur)) saturate(140%);
+/* 支持背景模糊时由独立镀层控制透光度；不支持时保留足够可读的底色。 */
+@supports ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
+  .glass-surface {
+    background: transparent;
+  }
 }
 .glass-tint,
+.glass-bevel,
 .glass-rim,
 .glass-glint {
   position: absolute;
@@ -239,11 +249,11 @@ h3 {
 }
 .glass-tint {
   z-index: 1;
-  background: linear-gradient(115deg, var(--glass-center) 10%, var(--glass-edge) 100%);
+  background: linear-gradient(120deg, var(--glass-center) 15%, var(--glass-edge) 100%);
 }
+.glass-bevel,
 .glass-rim {
   z-index: 2;
-  padding: 1.5px;
   -webkit-mask:
     linear-gradient(#000 0 0) content-box,
     linear-gradient(#000 0 0);
@@ -252,42 +262,43 @@ h3 {
     linear-gradient(#000 0 0);
   -webkit-mask-composite: xor;
   mask-composite: exclude;
+}
+.glass-bevel {
+  padding: 5px;
   background: linear-gradient(
     var(--glass-light-angle, 135deg),
-    #ffffff05 0%,
-    #ffffff60 30%,
-    #ffffffed 58%,
-    #ffffff00 78%,
-    #ffffff80 100%
+    var(--glass-highlight),
+    transparent 25%,
+    transparent 68%,
+    var(--glass-highlight)
   );
-  box-shadow:
-    inset 0 0 0 0.5px #ffffff80,
-    inset 0 1px 3px #ffffff40,
-    0 1px 4px #00000035;
 }
-.glass-rim-screen {
-  mix-blend-mode: screen;
-  opacity: 0.65;
-}
-.glass-rim-overlay {
-  mix-blend-mode: overlay;
+.glass-rim {
+  padding: 1px;
+  background: linear-gradient(
+    var(--glass-light-angle, 135deg),
+    #ffffffd9,
+    #ffffff1a 35%,
+    #ffffff0d 65%,
+    #ffffff99
+  );
 }
 .glass-glint {
   z-index: 3;
   background: radial-gradient(
-    ellipse at var(--glass-light-x, 50%) var(--glass-light-y, 50%),
-    #ffffff22,
-    #ffffff00 60%
+    ellipse 200px 80px at var(--glass-light-x, 50%) var(--glass-light-y, 50%),
+    var(--glass-highlight),
+    transparent 70%
   );
-  opacity: 0;
-  transition: opacity 0.2s;
+  opacity: 0.3;
+  transition: opacity 0.22s;
 }
 .glass-surface:hover .glass-glint {
-  opacity: 1;
+  opacity: 0.55;
 }
 .glass-content {
   position: relative;
-  z-index: 4;
+  z-index: 6;
 }
 .page-container {
   position: relative;
@@ -359,54 +370,67 @@ h3 {
   background: var(--surface);
   box-shadow: 0 2px 8px var(--glass-shadow);
 }
-.quote-scene {
+.quote-stage {
   position: relative;
+  overflow: hidden;
+  border-radius: 28px;
+  background: var(--surface);
+  box-shadow: 0 12px 36px color-mix(in srgb, var(--glass-shadow) 65%, transparent);
 }
+/* 图案是玻璃下方的独立层，让背景滤镜实际采样；裁切到报价区域，避免顶部露出断裂边缘。 */
 .quote-scene-art {
   position: absolute;
-  top: -22px;
-  right: 0;
-  bottom: -24px;
-  width: min(52%, 570px);
+  inset: 0 0 0 auto;
+  width: min(58%, 660px);
   overflow: hidden;
+  background: radial-gradient(ellipse at 100% 20%, var(--glass-ribbon), transparent 70%);
   pointer-events: none;
 }
 .quote-scene-art::before,
 .quote-scene-art::after {
   content: '';
   position: absolute;
-  width: 520px;
-  height: 380px;
-  top: -60px;
-  right: -190px;
-  border: 2px solid var(--glass-ribbon);
   border-radius: 50%;
-  transform: rotate(-32deg);
-  box-shadow:
-    0 0 0 22px var(--glass-ribbon),
-    0 0 0 46px var(--bg),
-    0 0 0 47px var(--glass-ribbon);
+  transform: rotate(-42deg);
+}
+.quote-scene-art::before {
+  top: -170px;
+  right: -200px;
+  width: 520px;
+  height: 690px;
+  border: 24px solid color-mix(in srgb, var(--gold) 27%, transparent);
+  outline: 1px solid color-mix(in srgb, var(--gold) 22%, transparent);
+  outline-offset: 22px;
 }
 .quote-scene-art::after {
-  top: 138px;
-  right: -125px;
-  width: 410px;
-  height: 150px;
-  box-shadow:
-    0 0 0 9px var(--glass-ribbon),
-    0 0 0 24px var(--bg),
-    0 0 0 25px var(--glass-ribbon);
-  transform: rotate(-44deg);
+  top: 150px;
+  right: -120px;
+  width: 600px;
+  height: 190px;
+  border: 12px solid color-mix(in srgb, var(--gold) 34%, transparent);
+  outline: 1px solid color-mix(in srgb, var(--gold) 24%, transparent);
+  outline-offset: 14px;
 }
 .quote-panel {
-  padding: 40px 44px 28px;
+  --glass-center: #ffffff42;
+  --glass-edge: #ffffff24;
   z-index: 1;
+  padding: 40px 44px 28px;
+  border: 1px solid color-mix(in srgb, var(--border) 62%, transparent);
+  border-radius: 28px;
+  box-shadow: none;
+}
+:root[data-theme='dark'] .quote-panel {
+  --glass-center: #20262e80;
+  --glass-edge: #20262e52;
 }
 .quote-supplement {
   display: flex;
   gap: 12px 24px;
   flex-wrap: wrap;
   margin-top: 16px;
+  min-height: 28px;
+  align-content: start;
 }
 .quote-supplement strong {
   font-weight: 500;
@@ -419,6 +443,7 @@ h3 {
   gap: 16px;
   font-size: 14px;
   color: var(--muted);
+  min-height: 34px;
 }
 .quote-prices {
   display: grid;
@@ -461,10 +486,10 @@ h3 {
   margin-top: 4px;
 }
 .quote-bottom {
-  display: flex;
+  display: grid;
+  grid-template-columns: 1fr auto;
   gap: 24px;
   justify-content: space-between;
-  flex-wrap: wrap;
   padding-top: 24px;
   border-top: 1px solid var(--border);
   font-size: 14px;
@@ -475,6 +500,9 @@ h3 {
   font-size: 18px;
   font-weight: 500;
   margin: 0 4px;
+}
+.quote-spread {
+  min-height: 29px;
 }
 .status-pill {
   display: inline-flex;
@@ -520,11 +548,23 @@ h3 {
   height: 300px;
   width: 100%;
 }
-.chart-placeholder {
-  min-height: 300px;
+.chart-stage {
+  position: relative;
+  height: 300px;
+}
+.chart-hidden {
+  visibility: hidden;
+}
+.chart-state {
+  position: absolute;
+  inset: 0;
   display: grid;
   place-items: center;
   color: var(--muted);
+  text-align: center;
+}
+.notification-summary {
+  min-height: 66px;
 }
 .empty-state {
   padding: 48px 16px;
@@ -543,6 +583,15 @@ h3 {
 .rule-list {
   display: grid;
   gap: 16px;
+}
+.rules-stage {
+  min-height: 268px;
+}
+.rules-stage > .panel {
+  min-height: 268px;
+}
+.events-stage {
+  min-height: 196px;
 }
 .rule-row {
   padding: 26px 28px;
@@ -619,6 +668,81 @@ h3 {
   align-items: center;
   flex-wrap: wrap;
 }
+.range-picker {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 24px;
+}
+.range-picker button {
+  min-height: 44px;
+  padding: 8px 18px;
+  border: 1px solid transparent;
+  border-radius: 999px;
+  background: var(--soft);
+  color: var(--muted);
+  font: inherit;
+  font-size: 14px;
+}
+.range-picker button.selected {
+  color: var(--gold);
+  border-color: color-mix(in srgb, var(--gold) 35%, transparent);
+  background: color-mix(in srgb, var(--gold) 8%, var(--surface));
+}
+.range-picker button:hover {
+  color: var(--ink);
+}
+.storage-stats {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 24px;
+  padding: 8px 0 28px;
+  border-bottom: 1px solid var(--border);
+}
+.storage-value {
+  margin-top: 8px;
+  font-size: clamp(20px, 2vw, 28px);
+  color: var(--ink);
+}
+.storage-products {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 24px;
+  padding-top: 24px;
+}
+.storage-product > div {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+}
+.storage-product p {
+  margin-top: 8px;
+}
+.storage-cleanup {
+  display: grid;
+  gap: 16px;
+  margin-top: 32px;
+  padding-top: 28px;
+  border-top: 1px solid var(--border);
+}
+.storage-cleanup .form-grid {
+  gap: 20px 24px;
+}
+.storage-maintenance {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 24px;
+  margin-top: 32px;
+  padding-top: 28px;
+  border-top: 1px solid var(--border);
+}
+.storage-maintenance p {
+  margin-top: 8px;
+}
+.storage-maintenance .v-btn {
+  flex-shrink: 0;
+}
 .filter-row {
   display: flex;
   align-items: flex-start;
@@ -664,17 +788,91 @@ h3 {
   color: var(--muted);
   font-size: 14px;
 }
-.dialog-body {
+/* 明确覆盖 Vuetify 的卡片内边距，避免样式加载顺序把内容挤到弹窗边缘。 */
+.v-overlay .v-card.dialog-body {
   padding: 28px;
 }
 .dialog-body h2 {
   margin-bottom: 24px;
+}
+.cleanup-dialog .section-heading h2 {
+  margin-bottom: 0;
 }
 .dialog-actions {
   display: flex;
   gap: 12px;
   justify-content: flex-end;
   margin-top: 16px;
+}
+.v-dialog.v-overlay .v-card.rule-dialog {
+  display: flex;
+  flex-direction: column;
+  padding: 0;
+  border: 1px solid var(--border);
+  border-radius: 24px;
+  max-height: calc(100dvh - 48px);
+  overflow: hidden;
+}
+.rule-dialog-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 16px;
+  padding: 28px 28px 20px;
+  flex-shrink: 0;
+}
+.rule-dialog-header h2 {
+  font-size: 22px;
+}
+.rule-dialog-header p {
+  margin-top: 6px;
+  font-size: 13px;
+  color: var(--muted);
+}
+.rule-dialog-form {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+.rule-dialog-fields {
+  display: grid;
+  gap: 20px;
+  padding: 8px 28px 24px;
+  overflow-y: auto;
+}
+.rule-dialog-fields .form-grid {
+  gap: 20px;
+}
+.rule-dialog-condition {
+  display: grid;
+  gap: 10px;
+}
+.rule-dialog-enabled {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 20px;
+  padding-top: 4px;
+}
+.rule-dialog-enabled .v-switch {
+  flex: 0 0 auto;
+}
+.rule-dialog-enabled .v-selection-control {
+  min-height: 44px;
+}
+.rule-dialog-enabled p {
+  font-size: 13px;
+  color: var(--muted);
+  margin-top: 3px;
+}
+.rule-dialog-footer {
+  display: flex;
+  gap: 12px;
+  align-items: center;
+  justify-content: flex-end;
+  padding: 20px 28px;
+  border-top: 1px solid var(--border);
+  flex-shrink: 0;
 }
 .site-footer {
   position: relative;
@@ -784,6 +982,22 @@ h3 {
   .quote-panel {
     padding: 24px;
   }
+  .quote-scene-art {
+    width: 100%;
+    opacity: 0.72;
+  }
+  .quote-scene-art::before {
+    right: -340px;
+  }
+  .quote-scene-art::after {
+    top: 300px;
+    right: -240px;
+  }
+  .quote-meta {
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 12px;
+  }
   .quote-prices {
     grid-template-columns: 1fr;
     margin: 32px 0;
@@ -801,7 +1015,37 @@ h3 {
     font-size: 56px;
   }
   .quote-bottom {
+    grid-template-columns: 1fr;
     gap: 12px;
+  }
+  .storage-stats,
+  .storage-products {
+    grid-template-columns: 1fr;
+    gap: 20px;
+  }
+  .storage-stats > div {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 12px;
+  }
+  .storage-value {
+    margin-top: 0;
+  }
+  .storage-maintenance {
+    align-items: flex-start;
+    flex-direction: column;
+    gap: 16px;
+  }
+  .range-picker {
+    gap: 8px;
+  }
+  .range-picker button {
+    padding: 8px 14px;
+  }
+  .quote-supplement {
+    min-height: 58px;
+    gap: 8px;
   }
   .status-strip {
     grid-template-columns: 1fr;
@@ -877,11 +1121,28 @@ h3 {
   .feedback-toast {
     margin-bottom: 90px;
   }
-  .chart-wrapper {
+  .chart-wrapper,
+  .chart-stage {
     height: 260px;
   }
-  .dialog-body {
+  .v-overlay .v-card.dialog-body {
     padding: 24px 20px;
+  }
+  .rule-dialog-header {
+    padding: 24px 20px 16px;
+  }
+  .rule-dialog-fields {
+    padding: 8px 20px 24px;
+    gap: 18px;
+  }
+  .rule-dialog-fields .form-grid {
+    gap: 18px;
+  }
+  .rule-dialog-footer {
+    padding: 16px 20px;
+  }
+  .rule-dialog-footer .v-btn {
+    flex: 1;
   }
 }
 @media (prefers-reduced-motion: reduce) {
