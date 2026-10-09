@@ -1,0 +1,53 @@
+/** 文件功能：统一中文价格、日期、提醒条件和邮件状态；只在显示时把整数分转换成元。 */
+import {
+  PRODUCTS,
+  type ProductCode,
+  type NotificationStatus,
+  type PriceType,
+  type RuleInput,
+} from './types'
+export function productName(product: ProductCode): string {
+  return PRODUCTS.find((item) => item.code === product)!.name
+}
+export function formatPrice(cents?: number | null): string {
+  return cents == null
+    ? '—'
+    : new Intl.NumberFormat('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(
+        cents / 100,
+      )
+}
+export function formatTime(value?: string | null, short = false): string {
+  if (!value) return '—'
+  return new Intl.DateTimeFormat('zh-CN', {
+    timeZone: 'Asia/Shanghai',
+    ...(short ? {} : { year: 'numeric' }),
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+    second: short ? undefined : '2-digit',
+    hour12: false,
+  }).format(new Date(value))
+}
+/** 将十进制输入直接换算为分，避免浮点乘法产生一分钱误差。 */
+export function parsePriceInput(value: string): number | null {
+  if (!/^\d+(\.\d{1,2})?$/.test(value.trim())) return null
+  const [whole = '', fraction = ''] = value.trim().split('.')
+  const cents = Number(whole) * 100 + Number(fraction.padEnd(2, '0'))
+  return Number.isSafeInteger(cents) && cents > 0 ? cents : null
+}
+export const priceTypeLabel = (type: PriceType) => (type === 'buy' ? '买入价' : '赎回价')
+export const notificationLabels: Record<NotificationStatus, string> = {
+  pending: '等待发送',
+  sending: '正在发送',
+  sent: '已交给邮件服务器',
+  failed: '发送失败',
+  uncertain: '待确认',
+  not_configured: '未配置邮件',
+  cancelled: '已取消发送',
+}
+export function ruleConditionLabel(rule: RuleInput): string {
+  if (rule.condition === 'between')
+    return `${formatPrice(rule.minCents)} 至 ${formatPrice(rule.maxCents)} 元/克（含两端）`
+  return `${rule.condition === 'gte' ? '不低于' : '不高于'} ${formatPrice(rule.thresholdCents)} 元/克`
+}

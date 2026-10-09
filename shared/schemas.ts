@@ -1,0 +1,80 @@
+/** 文件功能：通过 Zod 统一接口和表单校验；拒绝额外字段和不合法价格，错误消息保持简体中文。 */
+import { z } from 'zod'
+import { PRODUCT_CODE, PRODUCT_CODES } from './types'
+export const productSchema = z.enum(PRODUCT_CODES, { error: '请选择有效的黄金产品。' })
+export const productQuerySchema = z
+  .object({ product: productSchema.default(PRODUCT_CODE) })
+  .strict()
+export const refreshSchema = productQuerySchema
+const cents = z
+  .number({ error: '请输入有效价格。' })
+  .int('价格最多保留两位小数。')
+  .positive('价格必须大于零。')
+  .max(Number.MAX_SAFE_INTEGER, '价格过大。')
+const ruleFields = {
+  product: productSchema.default(PRODUCT_CODE),
+  name: z.string().trim().min(1, '请输入提醒名称。').max(60, '名称不能超过六十个字。'),
+  priceType: z.enum(['buy', 'redeem'], { error: '请选择监控价格。' }),
+  enabled: z.boolean().default(true),
+}
+export const ruleSchema = z
+  .discriminatedUnion('condition', [
+    z.object({ ...ruleFields, condition: z.literal('gte'), thresholdCents: cents }).strict(),
+    z.object({ ...ruleFields, condition: z.literal('lte'), thresholdCents: cents }).strict(),
+    z
+      .object({ ...ruleFields, condition: z.literal('between'), minCents: cents, maxCents: cents })
+      .strict(),
+  ])
+  .refine((rule) => rule.condition !== 'between' || rule.minCents <= rule.maxCents, {
+    message: '区间下限不能高于上限。',
+    path: ['minCents'],
+  })
+const address = z.union([z.literal(''), z.email({ error: '请输入有效邮箱地址。' })])
+export const settingsSchema = z
+  .object({
+    monitoringEnabled: z.boolean().optional(),
+    collectionIntervalMinutes: z
+      .number()
+      .int('频率必须是整数分钟。')
+      .min(1, '查价间隔至少一分钟。')
+      .max(525600, '查价间隔不能超过一年。')
+      .optional(),
+    smtpHost: z
+      .string()
+      .trim()
+      .max(255)
+      .regex(/^[a-zA-Z0-9.:[\]-]*$/, '请填写服务器地址，不包含协议和路径。')
+      .optional(),
+    smtpPort: z
+      .number()
+      .int()
+      .min(1, '端口必须在一至六万五千五百三十五之间。')
+      .max(65535, '端口超出范围。')
+      .optional(),
+    smtpSecurity: z.enum(['tls', 'starttls'], { error: '请选择加密方式。' }).optional(),
+    smtpUser: z.string().trim().max(255).optional(),
+    smtpPassword: z.string().max(4096).optional(),
+    clearSmtpPassword: z.boolean().optional(),
+    fromAddress: address.optional(),
+    recipientAddress: address.optional(),
+  })
+  .strict()
+  .refine((value) => !value.clearSmtpPassword || !value.smtpPassword, {
+    message: '清除密码时不能同时填写新密码。',
+    path: ['smtpPassword'],
+  })
+export const historySchema = z
+  .object({
+    product: productSchema.default(PRODUCT_CODE),
+    from: z.string().optional(),
+    to: z.string().optional(),
+    page: z.coerce.number().int().positive().default(1),
+    pageSize: z.coerce.number().int().min(1).max(200).default(50),
+    onlyChanged: z
+      .enum(['true', 'false', '1', '0'])
+      .default('false')
+      .transform((value) => value === 'true' || value === '1'),
+    view: z.enum(['list', 'chart']).default('list'),
+    format: z.enum(['json', 'csv']).default('json'),
+  })
+  .strict()

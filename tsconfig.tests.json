@@ -1,0 +1,5 @@
+{
+  "extends": "./.nuxt/tsconfig.server.json",
+  "include": ["tests/**/*.ts", "server/**/*.ts", "shared/**/*.ts", "vitest.config.ts"],
+  "exclude": ["node_modules", ".output"]
+}

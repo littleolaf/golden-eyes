@@ -1,0 +1,2 @@
+<!-- 文件功能：随应用提供的黄金眼图标，不依赖第三方图片服务。 -->
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><rect width="64" height="64" rx="18" fill="#19212D"/><path d="M9 32Q32 7 55 32Q32 57 9 32Z" fill="none" stroke="#D8C295" stroke-width="3"/><circle cx="32" cy="32" r="9" fill="#D8C295"/></svg>

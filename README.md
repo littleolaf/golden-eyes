@@ -1,75 +1,55 @@
-# Nuxt Minimal Starter
+# 黄金眼
 
-Look at the [Nuxt documentation](https://nuxt.com/docs/getting-started/introduction) to learn more.
+## 项目介绍
 
-## Setup
+个人使用的工行黄金价格监控网站，支持积存金与如意金积存两种产品。包含金价监控、价格提醒、历史记录和系统设置四页，支持明暗主题、邮件通知和中文历史导出，不建立账号或登录模块。
 
-Make sure to install dependencies:
+基于官方 Nuxt 脚手架，固定 Nuxt 4.5.2、Vuetify 3.13.6 和 Vuetify Nuxt Module 0.19.5，使用 Node 24.11.1、SQLite、ECharts 和 Nodemailer。中文字体和图标随应用提供。
 
-```bash
-# npm
-npm install
+## 启动与检查
 
-# pnpm
-pnpm install
+以下命令供使用者执行。本轮开发仅执行静态检查，未启动网站、运行核心测试、查价或发送邮件。
 
-# yarn
-yarn install
+```powershell
+# 安装锁定依赖，随后自动生成 Nuxt 类型文件
+npm ci --cache .npm-cache --no-audit --no-fund
 
-# bun
-bun install
-```
+# 首次使用复制环境变量示例
+Copy-Item .env.example .env
 
-## Development Server
+# 静态检查
+npm run typecheck
+npm run typecheck:tests
+npm run lint
+npm run format:check
 
-Start the development server on `http://localhost:3000`:
+# 隔离测试：临时数据库和模拟邮件，不访问银行
+npm test
 
-```bash
-# npm
+# 用户自行启动开发服务，访问 http://localhost:3000
 npm run dev
-
-# pnpm
-pnpm dev
-
-# yarn
-yarn dev
-
-# bun
-bun run dev
 ```
 
-## Production
+开发环境默认关闭自动采集，选择产品并点击“立即查价”可获取第一笔报价。手动查价完成后可以立即再次查询；采集过程中共用执行锁。要启用后台采集，将 `.env` 中 `GOLDEN_EYES_SCHEDULER_ENABLED` 改为 `true`，由使用者重新启动服务，再在系统设置启用监控。新数据库默认每一分钟采集两种产品，后台每三十秒检查到期任务；页面轮询只读取本地数据库。已有数据库保留已保存的采集间隔，可在设置中改为一分钟。
 
-Build the application for production:
+积存金使用 `A00622`，买入价取主动积存价，赎回价取赎回字段，另保存定期积存价和当日高低价。如意金积存使用 `A00505`。产品切换覆盖报价、走势、历史导出和提醒，比较起点按产品独立保存。现有历史、规则和通知在服务启动时自动迁移，不删除原数据库。右上角太阳、月亮按钮直接切换主题并保存选择；默认使用明亮主题。导航和报价面板采用独立背景折射、边缘色散、高光与轻微弹性，授权见 [第三方许可](docs/第三方许可/liquid-glass-react.txt)。
 
-```bash
-# npm
-npm run build
+邮件资料在系统设置填写并保存。密码输入留空会保留原密码，勾选清除才删除。测试邮件确认邮件服务器接受后，还需查看实际收件箱。未配置邮件时保留触发记录，不会在之后自动补寄旧记录。
 
-# pnpm
-pnpm build
+正式构建和启动命令分别为 `npm run build`、`npm start`。生产环境未设置采集环境变量时默认开启；示例文件明确设为关闭，以便首次配置。应用必须以单个服务进程运行。数据库默认保存在 `data/golden_eyes.sqlite3`，重启保留报价、规则、设置和调度；备份时应同时处理 SQLite 的日志文件或在停止服务后复制。邮件密码只保存在本地数据库，不回传网页。
 
-# yarn
-yarn build
+运行验收步骤见 [验收说明](docs/验收说明.md)。Docker 和 NAS 部署留到后续。
 
-# bun
-bun run build
+## 项目结构
+
+```text
+app/                 四个页面、布局、玻璃面板、图表和主题
+server/api/          采集、历史、提醒、设置及通知接口
+server/database/     五张核心表、迁移、事务和数据读写
+server/services/     工行采集、提醒判断、邮件及调度
+server/plugins/      用户启动服务时的任务初始化与退出清理
+shared/              共享类型、中文格式和 Zod 校验
+tests/               固定报价与临时数据库测试
+docs/                界面规范、接口说明和验收步骤
+public/              本地网站图标等静态资源
 ```
-
-Locally preview production build:
-
-```bash
-# npm
-npm run preview
-
-# pnpm
-pnpm preview
-
-# yarn
-yarn preview
-
-# bun
-bun run preview
-```
-
-Check out the [deployment documentation](https://nuxt.com/docs/getting-started/deployment) for more information.
