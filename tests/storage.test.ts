@@ -1,4 +1,4 @@
-/** 文件功能：验证变价存储、历史延续、日期清理和空间整理；只使用临时数据库，不访问真实数据或外部服务。 */
+/** 文件功能：验证变价存储、已确认观察区间、日期清理和空间整理；只使用临时数据库，不访问真实数据或外部服务。 */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -109,7 +109,7 @@ describe('产品存储策略', () => {
     expect(historyCsv([], ACCUMULATION_PRODUCT_CODE)).not.toContain('价差')
     expect(historyCsv([], PRODUCT_CODE)).toContain('价差（元/克）')
   })
-  it('筛选范围内没有变价时，图表返回起点与成功时间，表格不产生额外记录', () => {
+  it('筛选范围内没有变价时，图表返回实际观察区间，表格不产生额外记录', () => {
     const quote = store.commitQuote(prices(90500), 'scheduled', first)
     const checked = '2026-10-08T12:00:00.000Z'
     store.commitQuote(prices(90500), 'scheduled', checked)
@@ -118,6 +118,9 @@ describe('产品存储策略', () => {
       total: 0,
       rows: [quote],
       observedUntil: checked,
+      chart: {
+        observations: [{ quoteId: quote.id, from: checked, to: checked }],
+      },
     })
     expect(store.history(query).rows).toEqual([])
     expect(

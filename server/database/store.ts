@@ -1,4 +1,4 @@
-/** 文件功能：五张表的数据访问层；输入为校验后的业务数据，输出不含邮件密码；事务保证报价、事件与起点同步。 */
+/** 文件功能：五张表的数据访问层；事务同步报价、连续采集区间、事件与起点；图表空档在采样前识别，输出不含邮件密码。 */
 import Database from 'better-sqlite3'
 import { mkdirSync, statSync } from 'node:fs'
 import { dirname } from 'node:path'
@@ -7,6 +7,15 @@ import { AppError } from '../services/errors'
 import { monitoredPrice, shouldNotify } from '../services/alert-engine'
 import { ruleConditionLabel } from '../../shared/format'
 import { dayBoundary } from '../../shared/dates'
+import {
+  continuityLimit,
+  extendObservations,
+  observationRanges,
+  observationGaps,
+  clipObservation,
+  type ObservationRecord,
+  type RecordedGap,
+} from '../utils/chart-history'
 import {
   PRODUCT_CODE,
   PRODUCTS,
@@ -17,6 +26,7 @@ import {
   type GoldQuote,
   type HistoryQuery,
   type HistoryResponse,
+  type HistoryChartData,
   type NotificationEvent,
   type NotificationsResponse,
   type QuoteSource,
@@ -46,6 +56,8 @@ type StoredMonitor = {
 }
 const quoteColumns =
   'id, product, buy_price_cents AS buyPriceCents, redeem_price_cents AS redeemPriceCents, regular_price_cents AS regularPriceCents, high_price_cents AS highPriceCents, low_price_cents AS lowPriceCents, collected_at AS collectedAt, source'
+const observationColumns =
+  'id, collected_at AS collectedAt, observation_spans AS observationSpans, break_before AS breakBefore, continuity_limit_ms AS continuityLimitMs'
 const ruleColumns =
   'id, product, name, price_type AS priceType, condition, enabled, threshold_cents AS thresholdCents, min_cents AS minCents, max_cents AS maxCents, baseline_price_cents AS baselinePriceCents, created_at AS createdAt, updated_at AS updatedAt, last_triggered_at AS lastTriggeredAt'
 const eventColumns =
@@ -103,6 +115,8 @@ export class Store {
     this.db
       .prepare('INSERT OR IGNORE INTO app_settings(id, value) VALUES(1, ?)')
       .run(JSON.stringify(defaults))
+    // 共享连接随服务重新初始化时另起采集区间，短时间重启也不能跨越旧进程的停采段。
+    this.db.prepare('UPDATE scheduler_state SET continuity_interrupted=1').run()
   }
   getPrivateSettings(): PrivateSettings {
     return {
@@ -130,6 +144,8 @@ export class Store {
         next.monitoringEnabled !== previous.monitoringEnabled ||
         next.collectionIntervalMinutes !== previous.collectionIntervalMinutes
       ) {
+        // 频率变化和监控启停都结束旧的连续区间；下一次成功查价建立新的起点。
+        this.db.prepare('UPDATE scheduler_state SET continuity_interrupted=1').run()
         for (const { code } of PRODUCTS) {
           const due = next.monitoringEnabled
             ? this.latestQuote(code)
@@ -249,7 +265,7 @@ export class Store {
       this.cancelUnsent(id)
     })()
   }
-  /** 如意金只保存双价格变动，积存金保存每次采集；成功状态、提醒事件和起点仍在同一事务更新。 */
+  /** 如意金只新增变价记录，同价时压缩保存观察区间；积存金逐次保存并标记空档，提醒语义保持不变。 */
   commitQuote(
     prices: CollectedQuote,
     source: QuoteSource,
@@ -258,6 +274,20 @@ export class Store {
   ): GoldQuote {
     return this.db.transaction(() => {
       const previous = this.latestQuote(product)
+      const settings = this.getPrivateSettings()
+      const monitor = this.getMonitor(product)
+      const interrupted = (
+        this.db
+          .prepare(
+            'SELECT continuity_interrupted AS interrupted FROM scheduler_state WHERE product=?',
+          )
+          .get(product) as { interrupted: number }
+      ).interrupted
+      const limit = continuityLimit(settings.collectionIntervalMinutes)
+      const elapsed = monitor.lastSuccessAt
+        ? Date.parse(now) - Date.parse(monitor.lastSuccessAt)
+        : NaN
+      const connected = !!previous && !interrupted && elapsed >= 0 && elapsed <= limit
       const unchanged =
         product === PRODUCT_CODE &&
         previous &&
@@ -268,7 +298,7 @@ export class Store {
         : Number(
             this.db
               .prepare(
-                'INSERT INTO gold_quotes(product,buy_price_cents,redeem_price_cents,regular_price_cents,high_price_cents,low_price_cents,collected_at,source) VALUES(?,?,?,?,?,?,?,?)',
+                'INSERT INTO gold_quotes(product,buy_price_cents,redeem_price_cents,regular_price_cents,high_price_cents,low_price_cents,collected_at,source,observation_spans,break_before,continuity_limit_ms) VALUES(?,?,?,?,?,?,?,?,?,?,?)',
               )
               .run(
                 product,
@@ -279,9 +309,22 @@ export class Store {
                 prices.lowPriceCents ?? null,
                 now,
                 source,
+                product === PRODUCT_CODE ? JSON.stringify([{ from: now, to: now }]) : '[]',
+                Number(!connected),
+                limit,
               ).lastInsertRowid,
           )
-      const settings = this.getPrivateSettings()
+      if (unchanged) {
+        const ranges = extendObservations(
+          this.quoteObservations(quoteId),
+          now,
+          monitor.lastSuccessAt,
+          connected,
+        )
+        this.db
+          .prepare('UPDATE gold_quotes SET observation_spans=? WHERE id=?')
+          .run(JSON.stringify(ranges), quoteId)
+      }
       const rules = this.db
         .prepare(
           `SELECT ${ruleColumns} FROM alert_rules WHERE product=? AND enabled=1 AND deleted_at IS NULL`,
@@ -319,7 +362,7 @@ export class Store {
         : null
       this.db
         .prepare(
-          'UPDATE scheduler_state SET last_success_at=?, last_error=NULL, next_run_at=? WHERE product=?',
+          'UPDATE scheduler_state SET last_success_at=?, last_error=NULL, next_run_at=?, continuity_interrupted=0 WHERE product=?',
         )
         .run(now, next, product)
       return this.latestQuote(product)!
@@ -356,7 +399,9 @@ export class Store {
   markCollectionFailure(error: string, now: string, product: ProductCode = PRODUCT_CODE): void {
     const settings = this.getSettings()
     this.db
-      .prepare('UPDATE scheduler_state SET last_error=?, next_run_at=? WHERE product=?')
+      .prepare(
+        'UPDATE scheduler_state SET last_error=?, next_run_at=?, continuity_interrupted=1 WHERE product=?',
+      )
       .run(
         error,
         settings.monitoringEnabled
@@ -382,7 +427,29 @@ export class Store {
       )
     return { where: filters.length ? `WHERE ${filters.join(' AND ')}` : '', params }
   }
-  /** 表格分页查询；图表按时间桶保留首末值和两条价格的极值，避免长时间范围输出全部样本。 */
+  private quoteObservations(id: number): ObservationRecord {
+    return this.db
+      .prepare(`SELECT ${observationColumns} FROM gold_quotes WHERE id=?`)
+      .get(id) as ObservationRecord
+  }
+  /** 积存金在 SQLite 内比较相邻原始采集；如意金比较压缩区间，均不受变价筛选与采样影响。 */
+  private chartGaps(query: HistoryQuery, anchor?: GoldQuote): RecordedGap[] {
+    const { where, params } = this.historyFilter({ ...query, onlyChanged: false })
+    if (query.product === PRODUCT_CODE) {
+      const records = this.db
+        .prepare(
+          `SELECT ${observationColumns} FROM gold_quotes q ${where}${anchor ? ' OR q.id=@anchor' : ''} ORDER BY collected_at,id`,
+        )
+        .iterate(anchor ? { ...params, anchor: anchor.id } : params) as Iterable<ObservationRecord>
+      return observationGaps(records)
+    }
+    return this.db
+      .prepare(
+        `WITH sequence AS (SELECT id, collected_at, break_before, continuity_limit_ms, LAG(id) OVER(ORDER BY collected_at,id) AS previous_id, LAG(collected_at) OVER(ORDER BY collected_at,id) AS previous_at FROM gold_quotes q ${where}) SELECT previous_id AS leftQuoteId, id AS rightQuoteId, previous_at AS "from", collected_at AS "to" FROM sequence WHERE previous_id IS NOT NULL AND collected_at > previous_at AND (break_before=1 OR ROUND((julianday(collected_at)-julianday(previous_at))*86400000)>continuity_limit_ms)`,
+      )
+      .all(params) as RecordedGap[]
+  }
+  /** 表格分页；图表先识别原始空档，再保留时间桶首末、双价格极值与空档两端，避免跨停采连接。 */
   history(query: HistoryQuery): HistoryResponse {
     const { where, params } = this.historyFilter(query)
     const total = (
@@ -390,11 +457,50 @@ export class Store {
         total: number
       }
     ).total
+    const observedUntil = this.getMonitor(query.product).lastSuccessAt
+    const anchor =
+      query.view === 'chart' &&
+      query.product === PRODUCT_CODE &&
+      query.from &&
+      (total || (observedUntil && observedUntil >= query.from))
+        ? (this.db
+            .prepare(
+              `SELECT ${quoteColumns} FROM gold_quotes WHERE product=? AND collected_at<? ORDER BY collected_at DESC,id DESC LIMIT 1`,
+            )
+            .get(query.product, query.from) as GoldQuote | undefined)
+        : undefined
+    const gaps =
+      query.view === 'chart'
+        ? this.chartGaps(query, anchor).filter(
+            (gap) => !!clipObservation(gap, query.from, query.to),
+          )
+        : []
     let rows: GoldQuote[]
     if (query.view === 'chart' && total > 1200) {
       const ids = this.db
         .prepare(
-          `WITH scoped AS (SELECT q.*, CAST((julianday(collected_at)-(SELECT MIN(julianday(collected_at)) FROM gold_quotes q ${where})) * 200 / MAX(0.000001, (SELECT MAX(julianday(collected_at))-MIN(julianday(collected_at)) FROM gold_quotes q ${where})) AS bucket FROM gold_quotes q ${where}), ranked AS (SELECT *, ROW_NUMBER() OVER(PARTITION BY bucket ORDER BY id) AS first, ROW_NUMBER() OVER(PARTITION BY bucket ORDER BY id DESC) AS last, ROW_NUMBER() OVER(PARTITION BY bucket ORDER BY buy_price_cents,id) AS buyMin, ROW_NUMBER() OVER(PARTITION BY bucket ORDER BY buy_price_cents DESC,id) AS buyMax, ROW_NUMBER() OVER(PARTITION BY bucket ORDER BY redeem_price_cents,id) AS redeemMin, ROW_NUMBER() OVER(PARTITION BY bucket ORDER BY redeem_price_cents DESC,id) AS redeemMax FROM scoped) SELECT id FROM ranked WHERE first=1 OR last=1 OR buyMin=1 OR buyMax=1 OR redeemMin=1 OR redeemMax=1`,
+          `WITH bounds AS (
+            SELECT MIN(julianday(q.collected_at)) AS start_day,
+                   MAX(julianday(q.collected_at)) AS end_day
+            FROM gold_quotes q ${where}
+          ), scoped AS (
+            SELECT q.*,
+                   CAST((julianday(q.collected_at) - bounds.start_day) * 200 /
+                     MAX(0.000001, bounds.end_day - bounds.start_day) AS INTEGER) AS bucket
+            FROM gold_quotes q CROSS JOIN bounds ${where}
+          ), ranked AS (
+            SELECT id,
+                   ROW_NUMBER() OVER(PARTITION BY bucket ORDER BY id) AS first_rank,
+                   ROW_NUMBER() OVER(PARTITION BY bucket ORDER BY id DESC) AS last_rank,
+                   ROW_NUMBER() OVER(PARTITION BY bucket ORDER BY buy_price_cents,id) AS buy_min_rank,
+                   ROW_NUMBER() OVER(PARTITION BY bucket ORDER BY buy_price_cents DESC,id) AS buy_max_rank,
+                   ROW_NUMBER() OVER(PARTITION BY bucket ORDER BY redeem_price_cents,id) AS redeem_min_rank,
+                   ROW_NUMBER() OVER(PARTITION BY bucket ORDER BY redeem_price_cents DESC,id) AS redeem_max_rank
+            FROM scoped
+          )
+          SELECT id FROM ranked
+          WHERE first_rank=1 OR last_rank=1 OR buy_min_rank=1 OR buy_max_rank=1
+             OR redeem_min_rank=1 OR redeem_max_rank=1`,
         )
         .all(params) as { id: number }[]
       rows = ids.length
@@ -418,19 +524,38 @@ export class Store {
           limit: query.pageSize,
           offset: (query.page - 1) * query.pageSize,
         }) as GoldQuote[]
-    const observedUntil = this.getMonitor(query.product).lastSuccessAt
-    if (
-      query.view === 'chart' &&
-      query.product === PRODUCT_CODE &&
-      query.from &&
-      (rows.length || (observedUntil && observedUntil >= query.from))
-    ) {
-      const anchor = this.db
-        .prepare(
-          `SELECT ${quoteColumns} FROM gold_quotes WHERE product=? AND collected_at<? ORDER BY collected_at DESC,id DESC LIMIT 1`,
-        )
-        .get(query.product, query.from) as GoldQuote | undefined
+    let chart: HistoryChartData | undefined
+    if (query.view === 'chart') {
       if (anchor) rows.unshift(anchor)
+      // 采样或只看变价可能略过空档边缘；额外保留这些真实报价，不改变表格、总条数及导出。
+      const visibleIds = new Set(rows.map((row) => row.id))
+      const endpointIds = new Set(gaps.flatMap((gap) => [gap.leftQuoteId, gap.rightQuoteId]))
+      const getQuote = this.db.prepare(`SELECT ${quoteColumns} FROM gold_quotes WHERE id=?`)
+      for (const id of endpointIds)
+        if (!visibleIds.has(id)) {
+          const row = getQuote.get(id) as GoldQuote
+          rows.push(row)
+          visibleIds.add(id)
+        }
+      rows.sort((a, b) => a.collectedAt.localeCompare(b.collectedAt) || a.id - b.id)
+      chart = {
+        gaps: gaps.flatMap((gap) => {
+          const clipped = clipObservation(gap, query.from, query.to)
+          return clipped && clipped.to > clipped.from ? [clipped] : []
+        }),
+        observations:
+          query.product === PRODUCT_CODE
+            ? rows.flatMap((row) =>
+                observationRanges(this.quoteObservations(row.id)).flatMap((range) => {
+                  const clipped = clipObservation(range, query.from, query.to)
+                  return clipped ? [{ quoteId: row.id, ...clipped }] : []
+                }),
+              )
+            : [],
+      }
+      // 范围之前的旧起点必须有实际观察信息覆盖当前范围，不能仅凭最后成功时间向前补线。
+      if (anchor && !chart.observations.some((range) => range.quoteId === anchor.id))
+        rows = rows.filter((row) => row.id !== anchor.id)
     }
     return {
       product: query.product,
@@ -441,6 +566,7 @@ export class Store {
       from: query.from,
       to: query.to,
       observedUntil,
+      ...(chart ? { chart } : {}),
     }
   }
   exportQuotes(query: HistoryQuery): GoldQuote[] {
@@ -480,7 +606,7 @@ export class Store {
       checkedAt: new Date().toISOString(),
     }
   }
-  /** 保留每种产品最后一笔；带提醒关联的报价只在对应已结束记录被一并清理时可删除。 */
+  /** 保留最新报价及观察区间跨越清理日期的记录；提醒关联仍须先满足已结束记录清理条件。 */
   private cleanupScope(input: HistoryCleanupFilter) {
     const params = {
       before: dayBoundary(input.before),
@@ -494,7 +620,7 @@ export class Store {
     const older = `q.collected_at < @before${productClause}`
     const completed = `e.created_at < @before AND e.status IN ('sent','cancelled')${eventClause}`
     // quote_id 为非空字段；一次构造保留编号，避免每一条旧报价重复扫描通知表。
-    const removable = `${older} AND q.id NOT IN (@latestFirst,@latestSecond) AND q.id NOT IN (SELECT e.quote_id FROM alert_events e WHERE NOT (@includeEvents=1 AND ${completed}))`
+    const removable = `${older} AND COALESCE(json_extract(q.observation_spans, '$[#-1].to'), q.collected_at) < @before AND q.id NOT IN (@latestFirst,@latestSecond) AND q.id NOT IN (SELECT e.quote_id FROM alert_events e WHERE NOT (@includeEvents=1 AND ${completed}))`
     return { params, older, completed, removable }
   }
   /** 只读计算可清理及受保护条数，供确认弹窗展示；不删除或整理任何数据。 */

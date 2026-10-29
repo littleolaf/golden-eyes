@@ -180,7 +180,7 @@ async function exportHistory() {
           :product="product"
           :from="selectedChart?.from"
           :to="selectedChart?.to"
-          :observed-until="selectedChart?.observedUntil"
+          :chart="selectedChart?.chart"
         />
         <div v-if="!selectedChart?.rows.length" class="chart-state" role="status">
           <p v-if="chartLoading">正在读取走势…</p>
@@ -194,12 +194,6 @@ async function exportHistory() {
       </div>
       <p v-if="chartError && selectedChart?.rows.length" class="event-error mt-4" role="alert">
         走势暂时无法更新，当前保留已读取的记录。
-      </p>
-      <p v-if="(selectedChart?.total ?? 0) > 1200" class="small muted mt-4">
-        图表保留时间段首末值及价格高低点，完整记录可以导出查看。
-      </p>
-      <p v-if="product === PRODUCT_CODE && selectedChart?.rows.length" class="small muted mt-4">
-        如意金积存沿用最近变价记录，阶梯线延续到最近成功查价；延续线不会新增历史记录。
       </p>
     </section>
     <section class="panel">

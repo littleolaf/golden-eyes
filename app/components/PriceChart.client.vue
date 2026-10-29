@@ -1,4 +1,4 @@
-<!-- 文件功能：客户端双价格走势与缩放；如意金按变价阶梯延续至最近成功查价，积存金显示采集样本，长范围刻度包含年份。 -->
+<!-- 文件功能：客户端双价格走势、空档与缩放；只连接连续采集区间，如意金同价线需观察信息支持，保留同一个画布。 -->
 <script setup lang="ts">
 import { use } from 'echarts/core'
 import { LineChart } from 'echarts/charts'
@@ -8,14 +8,16 @@ import {
   LegendComponent,
   AriaComponent,
   DataZoomComponent,
+  MarkAreaComponent,
 } from 'echarts/components'
 import { CanvasRenderer } from 'echarts/renderers'
 import 'echarts/i18n/langZH'
 import VChart from 'vue-echarts'
 import type { EChartsOption } from 'echarts'
-import type { GoldQuote, ProductCode } from '../../shared/types'
+import type { GoldQuote, ProductCode, HistoryChartData } from '../../shared/types'
 import { formatTime, formatPrice, productName } from '../../shared/format'
 import { PRODUCT_CODE } from '../../shared/types'
+import { priceTimeline } from '../../shared/chart'
 use([
   LineChart,
   GridComponent,
@@ -23,6 +25,7 @@ use([
   LegendComponent,
   AriaComponent,
   DataZoomComponent,
+  MarkAreaComponent,
   CanvasRenderer,
 ])
 const props = defineProps<{
@@ -30,39 +33,35 @@ const props = defineProps<{
   product?: ProductCode
   from?: string
   to?: string
-  observedUntil?: string | null
+  chart?: HistoryChartData
 }>()
 const dark = useState<boolean>('theme-dark', () => false)
-const chart = ref<InstanceType<typeof VChart>>()
+const chartInstance = ref<InstanceType<typeof VChart>>()
+const timeline = computed(() => priceTimeline(props.rows, props.chart, props.from, props.to))
 // 时间范围改变时恢复完整范围；轮询和产品切换保留用户缩放与同一个画布。
 watch(
   () => [props.from, props.to],
   () => {
-    chart.value?.dispatchAction({ type: 'dataZoom', start: 0, end: 100 })
+    chartInstance.value?.dispatchAction({ type: 'dataZoom', start: 0, end: 100 })
   },
 )
 const option = computed<EChartsOption>(() => {
   const ruyi = (props.product ?? props.rows[0]?.product ?? PRODUCT_CODE) === PRODUCT_CODE
-  const last = props.rows.at(-1)
   const from = props.from ? Date.parse(props.from) : undefined
   const to = props.to ? Date.parse(props.to) : undefined
-  const observed = props.observedUntil ? Date.parse(props.observedUntil) : undefined
-  const end = observed === undefined ? undefined : Math.min(observed, to ?? observed)
-  const extension =
-    ruyi && last && end !== undefined && end > Date.parse(last.collectedAt) ? end : undefined
   const chartData = (type: 'buyPriceCents' | 'redeemPriceCents') => {
-    const points = props.rows.map((row) => [Date.parse(row.collectedAt), row[type] / 100])
-    // 延续线仅用于表达“这段时间价格未变化”，不产生新的采集记录。
-    if (last && extension !== undefined) points.push([extension, last[type] / 100])
-    return points
+    return timeline.value.points.map((point) => ({
+      value: [point.timestamp, point[type] === null ? null : point[type] / 100],
+      symbolSize: point.symbolSize,
+    }))
   }
-  const firstTime = props.rows[0] ? Date.parse(props.rows[0].collectedAt) : 0
-  const lastTime = last ? Date.parse(last.collectedAt) : 0
-  // 筛选作用于查询，坐标轴使用范围内实际可见的历史；如意金旧起点只延续到筛选边界。
+  const firstTime = timeline.value.points[0]?.timestamp ?? 0
+  const lastTime = timeline.value.points.at(-1)?.timestamp ?? 0
+  // 使用实际报价及已确认观察的可见范围，不根据最后成功时间跨越未知区间补线。
   const visibleFrom = Math.max(from ?? firstTime, firstTime)
-  const visibleTo = Math.min(to ?? Infinity, extension ?? lastTime)
+  const visibleTo = Math.min(to ?? Infinity, lastTime)
   const span = visibleTo - visibleFrom
-  const hasExtent = props.rows.length > 0 && span > 0
+  const hasExtent = timeline.value.points.length > 0 && span > 0
   const axisDate = new Intl.DateTimeFormat('zh-CN', {
     timeZone: 'Asia/Shanghai',
     ...(span > 180 * 86400000
@@ -126,11 +125,24 @@ const option = computed<EChartsOption>(() => {
         const first = items[0]
         const timestamp = Array.isArray(first?.value) ? Number(first.value[0]) : NaN
         if (!Number.isFinite(timestamp)) return ''
+        const gap = timeline.value.gaps.find(
+          (range) => timestamp > Date.parse(range.from) && timestamp < Date.parse(range.to),
+        )
+        if (gap) return `缺少连续采集数据<br>${formatTime(gap.from)} 至 ${formatTime(gap.to)}`
+        const point = timeline.value.points.find((item) => item.timestamp === timestamp)
+        const priced = items.filter(
+          (item) =>
+            Array.isArray(item.value) &&
+            item.value[1] !== null &&
+            item.value[1] !== undefined &&
+            Number.isFinite(Number(item.value[1])),
+        )
+        if (!priced.length) return ''
         return [
-          extension !== undefined && timestamp === extension && last
-            ? `${formatTime(new Date(timestamp).toISOString())}<br>沿用 ${formatTime(last.collectedAt)} 的记录价格`
+          point?.recordedAt && Date.parse(point.recordedAt) !== timestamp
+            ? `${formatTime(new Date(timestamp).toISOString())}<br>已查价，沿用 ${formatTime(point.recordedAt)} 的记录价格`
             : formatTime(new Date(timestamp).toISOString()),
-          ...items.map((item) => {
+          ...priced.map((item) => {
             const value = Array.isArray(item.value) ? Number(item.value[1]) : Number(item.value)
             const name = item.seriesName === '买入价' ? '买入价' : '赎回价'
             return `${name}：${value.toFixed(2)} 元/克`
@@ -171,20 +183,35 @@ const option = computed<EChartsOption>(() => {
         name: '买入价',
         type: 'line',
         data: chartData('buyPriceCents'),
+        connectNulls: false,
         step: ruyi ? 'end' : false,
-        showSymbol: props.rows.length < 3,
+        showSymbol: true,
         symbolSize: 6,
         smooth: false,
         lineStyle: { width: 2, color: colors.buy },
         itemStyle: { color: colors.buy },
+        markArea: {
+          silent: false,
+          label: { show: false },
+          itemStyle: { color: dark.value ? '#A7B0BD12' : '#5D687810' },
+          tooltip: { trigger: 'item', formatter: '{b}' },
+          data: timeline.value.gaps.map((gap) => [
+            {
+              name: `缺少连续采集数据：${formatTime(gap.from)} 至 ${formatTime(gap.to)}`,
+              xAxis: Date.parse(gap.from),
+            },
+            { xAxis: Date.parse(gap.to) },
+          ]),
+        },
       },
       {
         id: 'redeem',
         name: '赎回价',
         type: 'line',
         data: chartData('redeemPriceCents'),
+        connectNulls: false,
         step: ruyi ? 'end' : false,
-        showSymbol: props.rows.length < 3,
+        showSymbol: true,
         symbolSize: 6,
         smooth: false,
         lineStyle: { width: 2, color: colors.redeem, type: 'dashed' },
@@ -197,7 +224,7 @@ const option = computed<EChartsOption>(() => {
 <template>
   <div class="chart-wrapper">
     <VChart
-      ref="chart"
+      ref="chartInstance"
       :option="option"
       :init-options="{ locale: 'ZH' }"
       autoresize

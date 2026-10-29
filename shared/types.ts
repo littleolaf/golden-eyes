@@ -114,6 +114,20 @@ export interface HistoryResponse {
   from?: string
   to?: string
   observedUntil?: string | null
+  chart?: HistoryChartData
+}
+/** 图表专用连续采集信息；空档与已确认的同价区间不计入历史条数或导出。 */
+export interface ObservationRange {
+  from: string
+  to: string
+}
+export type HistoryGap = ObservationRange
+export interface QuoteObservation extends ObservationRange {
+  quoteId: number
+}
+export interface HistoryChartData {
+  gaps: HistoryGap[]
+  observations: QuoteObservation[]
 }
 export interface NotificationsResponse {
   product?: ProductCode

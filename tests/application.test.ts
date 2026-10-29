@@ -395,9 +395,9 @@ describe('调度、历史和持久化', () => {
       '开始日期',
     )
   })
-  it('图表采样保留真实极值，完整历史仍能导出', () => {
+  it.each([1200, 1201, 1500])('历史 %i 条时图表正常返回并保留极值，完整历史仍能导出', (count) => {
     const app = makeApp()
-    for (let index = 0; index < 1500; index++) {
+    for (let index = 0; index < count; index++) {
       clock += 1000
       app.store.commitQuote(
         prices(
@@ -414,14 +414,15 @@ describe('调度、历史和持久化', () => {
       product: ACCUMULATION_PRODUCT_CODE,
       view: 'chart',
     })
-    expect(result.total).toBe(1500)
-    expect(result.rows.length).toBeLessThan(1500)
+    expect(result.total).toBe(count)
+    if (count > 1200) expect(result.rows.length).toBeLessThan(count)
+    else expect(result.rows).toHaveLength(count)
     expect(result.rows.some((row) => row.buyPriceCents === 11111)).toBe(true)
     expect(result.rows.some((row) => row.buyPriceCents === 99999)).toBe(true)
     expect(result.rows.some((row) => row.redeemPriceCents === 10101)).toBe(true)
     expect(
       app.store.exportQuotes({ ...allHistory, product: ACCUMULATION_PRODUCT_CODE }),
-    ).toHaveLength(1500)
+    ).toHaveLength(count)
   })
   it('十进制输入准确转换成整数分', () => {
     expect(parsePriceInput('909.19')).toBe(90919)

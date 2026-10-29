@@ -1,4 +1,4 @@
-<!-- 文件功能：系统设置的数据占用与日期清理；只读预览后明确确认，保护当前报价与未结束提醒，整理存储独立执行。 -->
+<!-- 文件功能：系统设置的数据占用与日期清理；先预览再确认，保护最新报价、保留日期的观察与未结束提醒，整理存储独立执行。 -->
 <script setup lang="ts">
 import { mdiDatabaseOutline, mdiTrashCanOutline, mdiRefresh, mdiClose } from '@mdi/js'
 import {
@@ -192,7 +192,7 @@ async function compactStorage() {
         hide-details
       />
       <p class="small muted">
-        所选日期当天会保留。每种产品的最新报价，以及仍有关联提醒的报价会保留；规则、比较起点和设置保持不变。
+        所选日期当天会保留。最新报价、跨保留日期的观察记录及仍有关联提醒的报价会保留；规则、比较起点和设置保持不变。
       </p>
       <v-alert v-if="error" type="error" variant="tonal" role="alert">{{ error }}</v-alert>
       <div class="inline-actions">
@@ -251,7 +251,9 @@ async function compactStorage() {
             条提醒记录。
           </p>
           <p class="small muted mt-2">
-            另有 {{ count(preview.protectedQuoteCount) }} 条报价因属于最新报价或关联提醒而保留。
+            另有
+            {{ count(preview.protectedQuoteCount) }}
+            条报价因属于最新报价、包含保留日期的观察或关联提醒而保留。
           </p>
           <v-checkbox
             v-model="confirmed"

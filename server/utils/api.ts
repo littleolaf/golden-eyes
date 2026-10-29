@@ -1,4 +1,4 @@
-/** 文件功能：封装 API 的中文错误、标识和请求体校验；不返回内部异常、路径或邮件密码。 */
+/** 文件功能：封装 API 中文错误与校验；服务端记录接口路径、错误类型和 SQLite 诊断，不打印请求体或向浏览器返回内部异常。 */
 import {
   createError,
   defineEventHandler,
@@ -31,7 +31,20 @@ export function api<T>(handler: (event: H3Event) => T | Promise<T>) {
           : '填写内容有误，请检查字段类型和范围。'
         throw createError({ statusCode: 400, message: chinese, data: { message: chinese } })
       }
-      console.error('接口执行失败，请检查本地数据和配置。')
+      // 诊断只保留接口路径与 SQLite 错误；不输出请求体、邮件配置或第三方原始异常对象。
+      const errorCode =
+        error instanceof Error && 'code' in error && typeof error.code === 'string'
+          ? error.code
+          : undefined
+      console.error('接口执行失败。', {
+        path: event.path.split('?')[0],
+        type: error instanceof Error ? error.name : '未知错误',
+        ...(error instanceof Error &&
+        error.name === 'SqliteError' &&
+        errorCode?.startsWith('SQLITE_')
+          ? { code: errorCode, reason: error.message }
+          : {}),
+      })
       throw createError({
         statusCode: 500,
         message: '服务暂时无法完成操作，请稍后重试。',

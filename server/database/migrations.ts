@@ -1,4 +1,4 @@
-/** 文件功能：创建原设计的五张核心表；采用 user_version 管理升级，迁移由 Store 在事务中执行。 */
+/** 文件功能：创建及升级五张核心表；第三版补充连续采集信息，保留原报价、提醒与配置，迁移由 Store 在事务中执行。 */
 export const migrations = [
   {
     version: 1,
@@ -54,6 +54,15 @@ INSERT INTO scheduler_state_v2 SELECT '080020000501', next_run_at, last_attempt_
 INSERT INTO scheduler_state_v2(product) VALUES('080020000521');
 DROP TABLE scheduler_state;
 ALTER TABLE scheduler_state_v2 RENAME TO scheduler_state;
+`,
+  },
+  {
+    version: 3,
+    sql: `
+ALTER TABLE gold_quotes ADD COLUMN observation_spans TEXT NOT NULL DEFAULT '[]';
+ALTER TABLE gold_quotes ADD COLUMN break_before INTEGER CHECK(break_before IN (0,1));
+ALTER TABLE gold_quotes ADD COLUMN continuity_limit_ms INTEGER NOT NULL DEFAULT 180000 CHECK(continuity_limit_ms > 0);
+ALTER TABLE scheduler_state ADD COLUMN continuity_interrupted INTEGER NOT NULL DEFAULT 0 CHECK(continuity_interrupted IN (0,1));
 `,
   },
 ]

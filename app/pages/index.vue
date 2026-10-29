@@ -216,15 +216,15 @@ async function refreshPrice() {
           :product="product"
           :from="selectedChart?.from"
           :to="selectedChart?.to"
-          :observed-until="selectedChart?.observedUntil"
+          :chart="selectedChart?.chart"
         />
         <div v-if="!selectedChart?.rows.length" class="chart-state" role="status">
           <p v-if="chartLoading">正在读取走势…</p>
           <p v-else-if="chartError" class="event-error">走势暂时无法读取，请稍后重试。</p>
           <EmptyState
             v-else
-            title="等待第一笔采集"
-            description="开始查价后，价格走势会显示在这里。"
+            title="所选日期没有可展示的记录"
+            description="调整日期范围，或等待后续查价。"
           />
         </div>
       </div>
