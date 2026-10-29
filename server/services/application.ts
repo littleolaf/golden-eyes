@@ -1,4 +1,4 @@
-/** 文件功能：协调采集锁、持久化调度和邮件队列；可注入时钟、采集和邮件依赖进行隔离测试，API 不提供模拟价格入口。 */
+/** 檔案功能：協調採集鎖、日歸檔保留策略、調度與郵件隊列；注入時鐘、採集及郵件供離線測試。輸出正式報價與狀態，API 不提供模擬價格入口；跨日維護不依賴監控啟用。 */
 import { resolve } from 'node:path'
 import { Store, mailConfigured } from '../database/store'
 import { createIcbcCollector } from './gold-collector'
@@ -43,12 +43,13 @@ export class Application {
   private lastTestEmailAt: number | null = null
   private testEmailTask?: Promise<void>
   constructor(options: ApplicationOptions = {}) {
+    this.now = options.now ?? (() => new Date())
     this.store = new Store(
       options.databasePath ?? resolve(process.env.DATABASE_PATH || './data/golden_eyes.sqlite3'),
+      () => this.timestamp(),
     )
     this.collector = options.collector ?? createIcbcCollector()
     this.mailer = options.mailer ?? new SmtpMailer()
-    this.now = options.now ?? (() => new Date())
     // 开发与生产环境均默认启用；显式关闭或测试注入仍可暂停后台采集。
     this.automaticCollection =
       options.automaticCollection ?? process.env.GOLDEN_EYES_SCHEDULER_ENABLED !== 'false'
@@ -174,6 +175,7 @@ export class Application {
   }
   async tick(): Promise<void> {
     if (this.closing) return
+    this.store.maintainHistory(this.timestamp())
     const settings = this.store.getSettings()
     // 两种产品分别恢复到期状态；一个接口失败不会阻止另一种产品继续采集。
     if (this.automaticCollection && settings.monitoringEnabled) {

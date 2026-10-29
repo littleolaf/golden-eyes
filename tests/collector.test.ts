@@ -1,4 +1,4 @@
-/** 文件功能：固定响应验证工行产品、价格和重试边界；使用注入函数，不发起实际网络请求。 */
+/** 檔案功能：以固定樣本驗證工行產品、整數分價格、行情日期及有限重試；使用注入函式，不發出真實網路請求。 */
 import { describe, expect, it, vi } from 'vitest'
 import { createIcbcCollector, parseIcbcResponse } from '../server/services/gold-collector'
 import { CollectorError } from '../server/services/errors'
@@ -56,6 +56,8 @@ describe('工行报价校验', () => {
       regularPriceCents: 89150,
       highPriceCents: 89513,
       lowPriceCents: 88841,
+      activeDate: '2026-10-08',
+      regularDate: '2026-10-08',
     })
   })
   it('不混用两种响应，拒绝积存金错误码、重复产品和无效价格', () => {

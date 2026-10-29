@@ -1,4 +1,4 @@
-/** 文件功能：验证双产品隔离、失败互不影响和旧库增量迁移至第三版；仅使用临时数据库与注入报价。 */
+/** 檔案功能：驗證雙產品隔離、失敗互不影響與舊庫增量遷移至第五版；僅用臨時資料庫、固定時鐘及注入報價，保留提醒和設定。 */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -172,12 +172,12 @@ describe('两种黄金产品', () => {
     expect(service.store.getMonitor(PRODUCT_CODE).nextRunAt).toBe('2026-10-08T10:08:06.000Z')
     expect(service.store.latestQuote(ACCUMULATION_PRODUCT_CODE)).toBeNull()
     const upgraded = new Database(join(directory, 'products.sqlite3'), { readonly: true })
-    expect(upgraded.pragma('user_version', { simple: true })).toBe(3)
+    expect(upgraded.pragma('user_version', { simple: true })).toBe(5)
     expect(
       upgraded
         .prepare("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'")
         .all(),
-    ).toHaveLength(5)
+    ).toHaveLength(9)
     upgraded.close()
   })
 })

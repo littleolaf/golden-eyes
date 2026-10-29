@@ -1,9 +1,10 @@
-/** 文件功能：查询历史、图表样本或导出全部筛选记录；仅读取 SQLite。 */
+/** 檔案功能：唯讀查詢保留的歷史報價、當日查詢或中文 CSV；舊圖表參數轉接日價及當日分時。相關檔案：Store、historySchema、historyCsv。 */
 import { getQuery, setHeader } from 'h3'
 import { api } from '../../utils/api'
 import { normalizeHistory, historyCsv } from '../../utils/history'
 import { historySchema } from '../../../shared/schemas'
 import { getApplication } from '../../services/application'
+import { PRODUCT_CODE } from '../../../shared/types'
 export default api((event) => {
   const query = normalizeHistory(historySchema.parse(getQuery(event)))
   const store = getApplication().store
@@ -12,7 +13,7 @@ export default api((event) => {
   setHeader(
     event,
     'Content-Disposition',
-    `attachment; filename*=UTF-8''${encodeURIComponent('黄金眼历史记录.csv')}`,
+    `attachment; filename*=UTF-8''${encodeURIComponent(query.product === PRODUCT_CODE ? '黄金眼历史报价.csv' : '黄金眼当日查询记录.csv')}`,
   )
   return historyCsv(store.exportQuotes(query), query.product)
 })

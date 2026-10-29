@@ -1,15 +1,9 @@
-<!-- 文件功能：以稳定框架展示双产品报价和可筛选走势；图案位于玻璃下方，分产品缓存数据，切换不重建画布，轮询只读数据库。 -->
+<!-- 檔案功能：雙產品最新報價、共用歷史行情圖表與最近提醒；保留既有報價及玻璃佈局。輸入為概覽與 useGoldHistory，輸出穩定的產品快取畫面；輪詢只讀本地 API。 -->
 <script setup lang="ts">
-import { mdiRefresh, mdiArrowRight } from '@mdi/js'
-import {
-  PRODUCT_CODE,
-  PRODUCTS,
-  type Overview,
-  type HistoryResponse,
-  type ProductCode,
-  type HistoryPreset,
-} from '../../shared/types'
-import { historyRange } from '../../shared/dates'
+import { mdiRefresh } from '@mdi/js'
+import { PRODUCT_CODE, type Overview, type ProductCode } from '../../shared/types'
+import { useGoldHistory } from '../composables/useGoldHistory'
+import GoldMarketPanel from '../components/GoldMarketPanel.vue'
 import { formatPrice, formatTime, notificationLabels, productName } from '../../shared/format'
 useHead({ title: '金价监控 · 黄金眼' })
 const { product } = useProductSelection()
@@ -35,24 +29,7 @@ const data = computed(() => overviews.value[product.value])
 const snapshot = computed(() => snapshots.value[product.value])
 const quote = computed(() => (snapshot.value ? snapshot.value.quote : data.value?.quote))
 const monitor = computed(() => snapshot.value?.monitor ?? data.value?.monitor)
-const range = useState<HistoryPreset | 'custom'>('monitor-chart-range', () => 'week')
-const dates = useState('monitor-chart-dates', () => historyRange('week'))
-function selectRange(value: HistoryPreset | 'custom') {
-  if (value !== 'custom') dates.value = historyRange(value)
-}
-const charts = await Promise.all(
-  PRODUCTS.map(({ code }) =>
-    useFetch<HistoryResponse>('/api/quotes/history', {
-      key: `monitor-chart-${code}`,
-      query: computed(() => ({ product: code, ...dates.value, view: 'chart' })),
-      lazy: true,
-    }),
-  ),
-)
-const chart = computed(() => charts[PRODUCTS.findIndex((item) => item.code === product.value)]!)
-const selectedChart = computed(() => chart.value.data.value)
-const chartLoading = computed(() => chart.value.status.value === 'pending')
-const chartError = computed(() => !!chart.value.error.value)
+const market = useGoldHistory(product)
 const { notify } = useFeedback()
 const refreshing = ref(false)
 const stateLabel = computed(() => {
@@ -62,14 +39,14 @@ const stateLabel = computed(() => {
   if (!monitor.value.automaticCollectionAvailable) return '自动采集未启用'
   return monitor.value.active ? '监控运行中' : '监控已暂停'
 })
-/** 两种走势分别缓存并预先读取，轮询不更换任何面板或图表实例。 */
+/** 概覽與行情並行更新；保留面板及圖表實例，查價後同步讀取最新結果。 */
 async function refreshData() {
-  await Promise.all([refresh(), ...charts.map((item) => item.refresh())])
+  await Promise.all([refresh(), market.refresh()])
 }
 useVisiblePolling(async () => {
-  await refreshData()
+  await refresh()
 })
-/** 保留最后成功报价，失败只更新后台状态和中文提示。 */
+/** 查價失敗保留最後成功報價，只更新狀態與中文提示。 */
 async function refreshPrice() {
   if (refreshing.value || response.value?.monitor.collectionBusy) return
   refreshing.value = true
@@ -84,6 +61,7 @@ async function refreshPrice() {
     refreshing.value = false
   }
 }
+await market.ready
 </script>
 <template>
   <div class="page-stack">
@@ -197,41 +175,7 @@ async function refreshPrice() {
         </p>
       </div>
     </div>
-    <section class="panel">
-      <div class="section-heading">
-        <div>
-          <h2>价格走势</h2>
-          <p>{{ dates.from ? `${dates.from} 至 ${dates.to}` : '全部历史记录' }}</p>
-        </div>
-        <NuxtLink to="/history" class="inline-actions small muted">
-          查看历史
-          <AppIcon :path="mdiArrowRight" :size="18" />
-        </NuxtLink>
-      </div>
-      <TimeRangePicker v-model="range" @update:model-value="selectRange" />
-      <div class="chart-stage" :aria-busy="chartLoading">
-        <LazyPriceChart
-          :class="{ 'chart-hidden': !selectedChart?.rows.length }"
-          :rows="selectedChart?.rows ?? []"
-          :product="product"
-          :from="selectedChart?.from"
-          :to="selectedChart?.to"
-          :chart="selectedChart?.chart"
-        />
-        <div v-if="!selectedChart?.rows.length" class="chart-state" role="status">
-          <p v-if="chartLoading">正在读取走势…</p>
-          <p v-else-if="chartError" class="event-error">走势暂时无法读取，请稍后重试。</p>
-          <EmptyState
-            v-else
-            title="所选日期没有可展示的记录"
-            description="调整日期范围，或等待后续查价。"
-          />
-        </div>
-      </div>
-      <p v-if="chartError && selectedChart?.rows.length" class="event-error mt-4" role="alert">
-        走势暂时无法更新，当前保留已读取的记录。
-      </p>
-    </section>
+    <GoldMarketPanel :product="product" :model="market" history-link />
     <section class="panel">
       <div class="section-heading">
         <h2>最近提醒</h2>
@@ -250,8 +194,6 @@ async function refreshPrice() {
         </p>
       </div>
     </section>
-    <p class="small muted">
-      后台按设置间隔采集两种产品；如意金积存只记录价格变化，积存金保存每次采集。最近查价为最后成功获取报价的时间，实际交易价格以银行页面为准。
-    </p>
+    <p class="small muted">报价仅供参考，实际交易价格以银行页面为准。</p>
   </div>
 </template>

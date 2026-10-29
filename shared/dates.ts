@@ -1,4 +1,4 @@
-/** 文件功能：统一北京时间日历日期与图表快捷范围；按日历月、年回退并处理月底、闰年，清理日期边界不包含当天。 */
+/** 檔案功能：北京時間日曆與圖表範圍；月年回退處理月底、閏年。輸入為日期或快捷範圍，輸出日曆日期與 UTC 邊界；清理不包含所選當天。 */
 import type { HistoryPreset } from './types'
 
 export function calendarDay(now = new Date()): string {
@@ -26,7 +26,8 @@ export function historyRange(
   else {
     const day = date.getUTCDate()
     date.setUTCDate(1)
-    if (preset === 'month') date.setUTCMonth(date.getUTCMonth() - 1)
+    if (preset === 'month' || preset === 'threeMonths')
+      date.setUTCMonth(date.getUTCMonth() - (preset === 'month' ? 1 : 3))
     else
       date.setUTCFullYear(
         date.getUTCFullYear() - (preset === 'year' ? 1 : preset === 'threeYears' ? 3 : 5),

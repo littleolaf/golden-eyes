@@ -1,233 +1,169 @@
-/** 文件功能：验证采集空档、如意金同价连续观察、旧库保守升级与采样边缘；使用临时库、固定时间，不访问银行或真实历史。 */
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import Database from 'better-sqlite3'
-import { mkdtempSync, rmSync } from 'node:fs'
-import { tmpdir } from 'node:os'
-import { join } from 'node:path'
-import { Store } from '../server/database/store'
-import { migrations } from '../server/database/migrations'
-import { priceTimeline } from '../shared/chart'
-import { continuityLimit } from '../server/utils/chart-history'
+/** 檔案功能：驗證行情純計算的周月邊界、均線預熱、價格隔離及分時缺口；只用固定樣本，不連網、不啟動服務。相關檔案：shared/market.ts、useGoldChart。 */
+import { describe, expect, it } from 'vitest'
 import {
-  PRODUCT_CODE,
+  aggregateBars,
+  inMarketSession,
+  intradayPoints,
+  marketPrice,
+  marketSummary,
+  movingAverages,
+} from '../shared/market'
+import { historyRange } from '../shared/dates'
+import {
   ACCUMULATION_PRODUCT_CODE,
-  type HistoryQuery,
-  type ProductCode,
+  type DailyBar,
   type GoldQuote,
+  type MarketChartResponse,
 } from '../shared/types'
 
-let directory: string
-let store: Store
-const base = Date.parse('2026-10-09T04:00:00.000Z')
-const at = (minutes: number) => new Date(base + minutes * 60000).toISOString()
-const prices = (value = 90000) => ({ buyPriceCents: value, redeemPriceCents: value - 2000 })
-const query: HistoryQuery = {
-  product: ACCUMULATION_PRODUCT_CODE,
-  page: 1,
-  pageSize: 50,
-  onlyChanged: false,
-  view: 'chart',
-  format: 'json',
+/** 建立整數分日 K 固定樣本；不同口徑保持獨立。 */
+function bar(day: string, close = 90000, priceType: DailyBar['priceType'] = 'buy'): DailyBar {
+  return {
+    day,
+    priceType,
+    openCents: close - 100,
+    closeCents: close,
+    highCents: close + 200,
+    lowCents: close - 200,
+    firstAt: `${day}T01:00:00.000Z`,
+    lastAt: `${day}T14:59:00.000Z`,
+    sampleCount: 3,
+    highLowSource: 'sample',
+  }
 }
-/** 将 API 输出直接交给图表数据转换，验证查询与绘图共同保留空档。 */
-function timeline(product: ProductCode = ACCUMULATION_PRODUCT_CODE) {
-  const history = store.history({ ...query, product })
-  return { history, ...priceTimeline(history.rows, history.chart, history.from, history.to) }
+function quote(at: string, value = 90000): GoldQuote {
+  return {
+    id: 1,
+    product: ACCUMULATION_PRODUCT_CODE,
+    collectedAt: at,
+    source: 'scheduled',
+    buyPriceCents: value,
+    redeemPriceCents: value - 1000,
+  }
 }
-beforeEach(() => {
-  directory = mkdtempSync(join(tmpdir(), 'golden-eyes-chart-'))
-  store = new Store(join(directory, 'chart.sqlite3'))
-})
-afterEach(() => {
-  store.close()
-  rmSync(directory, { recursive: true, force: true })
-})
 
-describe('真实采集与空档', () => {
-  it('保持真实时间轴，长时间停采在两种价格之间插入空点，不补零价', () => {
-    store.commitQuote(prices(90000), 'scheduled', at(0), ACCUMULATION_PRODUCT_CODE)
-    store.commitQuote(prices(90500), 'scheduled', at(1440), ACCUMULATION_PRODUCT_CODE)
-    const result = timeline()
-    expect(result.gaps).toEqual([{ from: at(0), to: at(1440) }])
-    expect(result.points.map((point) => point.timestamp)).toEqual([
-      base,
-      base + 720 * 60000,
-      base + 1440 * 60000,
-    ])
-    expect(result.points[1]).toMatchObject({ buyPriceCents: null, redeemPriceCents: null })
-    expect(
-      result.points
-        .filter((point) => point.buyPriceCents !== null)
-        .every((point) => point.symbolSize === 6),
-    ).toBe(true)
-    expect(store.quoteCount(ACCUMULATION_PRODUCT_CODE)).toBe(2)
-  })
-  it('一分钟频率允许三分钟短暂延迟，但超过容差会断线', () => {
-    for (const minute of [0, 3, 7])
-      store.commitQuote(prices(), 'scheduled', at(minute), ACCUMULATION_PRODUCT_CODE)
-    expect(timeline().gaps).toEqual([{ from: at(3), to: at(7) }])
-    expect(continuityLimit(1)).toBe(180000)
-    expect(continuityLimit(60)).toBe(10800000)
-  })
-  it('已知采集失败即使短于容差也断线，另一产品不受影响', () => {
-    for (const product of [PRODUCT_CODE, ACCUMULATION_PRODUCT_CODE] as const)
-      store.commitQuote(prices(), 'scheduled', at(0), product)
-    store.markCollectionFailure('模拟采集失败', at(0.5), ACCUMULATION_PRODUCT_CODE)
-    for (const product of [PRODUCT_CODE, ACCUMULATION_PRODUCT_CODE] as const)
-      store.commitQuote(prices(), 'scheduled', at(1), product)
-    expect(timeline().gaps).toEqual([{ from: at(0), to: at(1) }])
-    expect(timeline(PRODUCT_CODE).gaps).toEqual([])
-  })
-  it('历史使用采集当时的频率，频率改动与监控暂停另起连续区间', () => {
-    store.updateSettings({ collectionIntervalMinutes: 60 }, at(0))
-    store.commitQuote(prices(), 'scheduled', at(0), ACCUMULATION_PRODUCT_CODE)
-    store.commitQuote(prices(), 'scheduled', at(60), ACCUMULATION_PRODUCT_CODE)
-    store.updateSettings({ collectionIntervalMinutes: 1 }, at(60))
-    store.commitQuote(prices(), 'scheduled', at(61), ACCUMULATION_PRODUCT_CODE)
-    store.updateSettings({ monitoringEnabled: false }, at(61))
-    store.updateSettings({ monitoringEnabled: true }, at(61.5))
-    store.commitQuote(prices(), 'scheduled', at(62), ACCUMULATION_PRODUCT_CODE)
-    expect(timeline().gaps).toEqual([
-      { from: at(60), to: at(61) },
-      { from: at(61), to: at(62) },
-    ])
-  })
-  it('采样前识别空档，保留空档两端；正常采样跨度不能制造假空档', () => {
-    let left: GoldQuote | undefined
-    let right: GoldQuote | undefined
-    for (let index = 0; index < 2000; index++) {
-      const minute = index + (index >= 1500 ? 2880 : 0)
-      if (index === 705)
-        store.markCollectionFailure('模拟采集失败', at(minute - 0.5), ACCUMULATION_PRODUCT_CODE)
-      const quote = store.commitQuote(
-        prices(90000 + index),
-        'scheduled',
-        at(minute),
-        ACCUMULATION_PRODUCT_CODE,
-      )
-      if (index === 704) left = quote
-      if (index === 705) right = quote
-    }
-    const result = timeline()
-    expect(result.history.total).toBe(2000)
-    expect(result.history.rows.length).toBeLessThan(2000)
-    expect(result.history.rows).toContainEqual(left)
-    expect(result.history.rows).toContainEqual(right)
-    expect(result.gaps).toEqual([
-      { from: at(704), to: at(705) },
-      { from: at(1499), to: at(4380) },
-    ])
-    expect(result.points.filter((point) => point.buyPriceCents === null)).toHaveLength(2)
-    expect(store.exportQuotes(query)).toHaveLength(2000)
-  })
-  it('只看变价不会把被隐藏的正常同价样本误判为停采', () => {
-    for (let minute = 0; minute < 10; minute++)
-      store.commitQuote(
-        prices(minute < 9 ? 90000 : 90001),
-        'scheduled',
-        at(minute),
-        ACCUMULATION_PRODUCT_CODE,
-      )
-    const result = store.history({ ...query, onlyChanged: true })
-    expect(result.rows).toHaveLength(2)
-    expect(priceTimeline(result.rows, result.chart).gaps).toEqual([])
-  })
-})
-
-describe('如意金压缩观察', () => {
-  it('持续查价且同价只保留一条报价，连续观察九分钟仍正常连线', () => {
-    for (let minute = 0; minute < 10; minute++) store.commitQuote(prices(), 'scheduled', at(minute))
-    const result = timeline(PRODUCT_CODE)
-    expect(result.history.total).toBe(1)
-    expect(result.history.chart?.observations).toEqual([{ quoteId: 1, from: at(0), to: at(9) }])
-    expect(result.gaps).toEqual([])
-    expect(result.points.map((point) => point.timestamp)).toEqual([base, base + 9 * 60000])
-  })
-  it('重启后价格相同不增加报价，但保留停机空档及重启后的同价区间', () => {
-    store.commitQuote(prices(), 'scheduled', at(0))
-    store.commitQuote(prices(), 'scheduled', at(1))
-    store.close()
-    store = new Store(join(directory, 'chart.sqlite3'))
-    store.commitQuote(prices(), 'scheduled', at(1440))
-    store.commitQuote(prices(), 'scheduled', at(1441))
-    const result = timeline(PRODUCT_CODE)
-    expect(store.quoteCount()).toBe(1)
-    expect(result.gaps).toEqual([{ from: at(1), to: at(1440) }])
-    expect(result.history.chart?.observations).toEqual([
-      { quoteId: 1, from: at(0), to: at(1) },
-      { quoteId: 1, from: at(1440), to: at(1441) },
-    ])
-  })
-  it('服务短时间重启仍另起区间，不因间隔在三分钟内而掩盖已知停采', () => {
-    store.commitQuote(prices(), 'scheduled', at(0))
-    store.commitQuote(prices(), 'scheduled', at(1))
-    store.close()
-    store = new Store(join(directory, 'chart.sqlite3'))
-    store.commitQuote(prices(), 'scheduled', at(2))
-    store.commitQuote(prices(), 'scheduled', at(3))
-    expect(store.quoteCount()).toBe(1)
-    expect(timeline(PRODUCT_CODE).gaps).toEqual([{ from: at(1), to: at(2) }])
-  })
-  it('有连续观察的旧起点可以裁切到筛选边界；空档不得被旧价格覆盖', () => {
-    store.commitQuote(prices(), 'scheduled', at(0))
-    store.commitQuote(prices(), 'scheduled', at(1))
-    store.commitQuote(prices(), 'scheduled', at(1440))
-    store.commitQuote(prices(), 'scheduled', at(1441))
-    const history = store.history({
-      ...query,
-      product: PRODUCT_CODE,
-      from: at(0.5),
-      to: at(1440.5),
+describe('行情周期与价格', () => {
+  it('周一分组，跨年周仍正确；乱序输入不被修改，不生成缺失日K', () => {
+    const input = [
+      bar('2026-01-05', 93000),
+      bar('2025-12-31', 91000),
+      bar('2025-12-29', 90000),
+      bar('2025-12-30', 70000, 'redeem'),
+    ]
+    const before = structuredClone(input)
+    const result = aggregateBars(input, 'week', 'buy')
+    expect(result.map((item) => item.day)).toEqual(['2025-12-29', '2026-01-05'])
+    expect(result[0]).toMatchObject({
+      openCents: 89900,
+      closeCents: 91000,
+      highCents: 91200,
+      lowCents: 89800,
+      sampleCount: 6,
+      endDay: '2025-12-31',
     })
-    const result = priceTimeline(history.rows, history.chart, history.from, history.to)
-    expect(result.points[0]?.timestamp).toBe(base + 0.5 * 60000)
-    expect(result.points.at(-1)?.timestamp).toBe(base + 1440.5 * 60000)
-    expect(result.gaps).toEqual([{ from: at(1), to: at(1440) }])
-    expect(history.total).toBe(0)
-    expect(
-      store.exportQuotes({ ...query, product: PRODUCT_CODE, from: at(0.5), to: at(1440.5) }),
-    ).toEqual([])
+    expect(input).toEqual(before)
   })
-  it('旧库只证明记录时刻，升级不把最后成功时间回填成整段持续观察', () => {
-    store.close()
-    const legacyPath = join(directory, 'legacy.sqlite3')
-    const db = new Database(legacyPath)
-    for (const migration of migrations.filter((item) => item.version <= 2)) db.exec(migration.sql)
-    db.pragma('user_version = 2')
-    db.prepare(
-      'INSERT INTO gold_quotes(product,buy_price_cents,redeem_price_cents,collected_at,source) VALUES(?,?,?,?,?)',
-    ).run(PRODUCT_CODE, 90000, 88000, at(0), 'scheduled')
-    db.prepare('UPDATE scheduler_state SET last_success_at=? WHERE product=?').run(
-      at(480),
-      PRODUCT_CODE,
+  it('月K按自然月，当前月也能聚合，三种价格不串用', () => {
+    const input = [
+      bar('2026-09-30', 90000),
+      bar('2026-10-01', 91000),
+      bar('2026-10-29', 93000),
+      bar('2026-10-29', 87000, 'redeem'),
+      bar('2026-10-29', 89000, 'regular'),
+    ]
+    expect(aggregateBars(input, 'month', 'buy').map((item) => [item.day, item.closeCents])).toEqual(
+      [
+        ['2026-09-01', 90000],
+        ['2026-10-01', 93000],
+      ],
     )
-    db.close()
-    store = new Store(legacyPath)
-    store.commitQuote(prices(), 'scheduled', at(481))
-    expect(store.quoteCount()).toBe(1)
-    const result = timeline(PRODUCT_CODE)
-    expect(result.history.chart?.observations).toEqual([
-      { quoteId: 1, from: at(0), to: at(0) },
-      { quoteId: 1, from: at(481), to: at(481) },
+    expect(aggregateBars(input, 'month', 'redeem')[0]?.closeCents).toBe(87000)
+    expect(aggregateBars(input, 'month', 'regular')[0]?.closeCents).toBe(89000)
+  })
+  it('MA5/10/20/60 使用完整收盘窗口，缩放前保留预热，小样本不补值', () => {
+    const input = Array.from({ length: 61 }, (_, index) =>
+      bar(new Date(Date.UTC(2026, 0, index + 1)).toISOString().slice(0, 10), 10000 + index * 100),
+    )
+    const result = movingAverages(input)
+    expect(result[5]!.slice(0, 4)).toEqual([null, null, null, null])
+    expect(result[5]![4]).toBe(102)
+    expect(result[60]![58]).toBeNull()
+    expect(result[60]![59]).toBe(129.5)
+    expect(result[5]![60]).toBe(158)
+    expect(result[10]![9]).toBe(104.5)
+    expect(result[20]![19]).toBe(109.5)
+  })
+  it('定投价缺失时不借用主动积存价或零价', () => {
+    const value = quote('2026-10-29T01:00:00.000Z')
+    expect(marketPrice(value, 'regular')).toBeNull()
+    expect(marketPrice(value, 'redeem')).toBe(89000)
+    expect(aggregateBars([bar('2026-10-29')], 'day', 'regular')).toEqual([])
+  })
+  it('分时插入真实空点而非零价，来源报价不改变', () => {
+    const rows = [
+      quote('2026-10-29T01:00:00.000Z'),
+      { ...quote('2026-10-29T03:00:00.000Z', 91000), id: 2 },
+    ]
+    const result = intradayPoints(rows, 'buy', [
+      { from: rows[0]!.collectedAt, to: rows[1]!.collectedAt },
     ])
-    expect(result.gaps).toEqual([{ from: at(0), to: at(481) }])
+    expect(result.map((point) => point[1])).toEqual([900, null, 910])
+    expect(intradayPoints(rows, 'regular', []).every((point) => point[1] === null)).toBe(true)
+    expect(rows).toHaveLength(2)
   })
-  it('精确结束时间不包含随后才恢复的观察点，不把它放入空白范围', () => {
-    store.commitQuote(prices(), 'scheduled', at(0))
-    store.commitQuote(prices(), 'scheduled', at(100))
-    const result = store.history({ ...query, product: PRODUCT_CODE, from: at(90), to: at(100) })
-    expect(result.rows).toEqual([])
-    expect(result.chart?.observations).toEqual([])
+  it('09:00—23:00 按北京时间判断；开盘前与23:01不计入日K', () => {
+    expect(inMarketSession('2026-10-29T00:59:59Z')).toBe(false)
+    expect(inMarketSession('2026-10-29T01:00:00Z')).toBe(true)
+    expect(inMarketSession('2026-10-29T15:00:20Z')).toBe(true)
+    expect(inMarketSession('2026-10-29T15:01:00Z')).toBe(false)
   })
-  it('旧报价的确认观察延续到保留日期之后时，清理不会连同后续观察一起删除', () => {
-    store.updateSettings({ collectionIntervalMinutes: 60 }, at(0))
-    for (let hour = 0; hour <= 13; hour++) store.commitQuote(prices(), 'scheduled', at(hour * 60))
-    store.commitQuote(prices(90100), 'scheduled', at(840))
-    const preview = store.previewCleanup({
-      product: PRODUCT_CODE,
-      before: '2026-10-10',
-      includeCompletedNotifications: false,
+  it('不同口径分别校验行情日，过期报价形成空点而不跨过它连线', () => {
+    const rows = [
+      quote('2026-10-29T01:00:00.000Z'),
+      {
+        ...quote('2026-10-29T01:01:00.000Z'),
+        activeDate: '2026-10-28',
+        regularDate: '2026-10-29',
+        regularPriceCents: 90500,
+      },
+      quote('2026-10-29T01:02:00.000Z', 91000),
+    ]
+    expect(intradayPoints(rows, 'buy', [], '2026-10-29').map((point) => point[1])).toEqual([
+      900,
+      null,
+      910,
+    ])
+    expect(intradayPoints(rows, 'regular', [], '2026-10-29').map((point) => point[1])).toEqual([
+      null,
+      905,
+      null,
+    ])
+  })
+  it('前收使用前一条有效日K，明确基准日期；没有基准显示空值', () => {
+    const data: MarketChartResponse = {
+      product: ACCUMULATION_PRODUCT_CODE,
+      mode: 'daily',
+      range: 'month',
+      day: '2026-10-29',
+      latest: quote('2026-10-29T01:00:00.000Z', 91000),
+      rows: [],
+      bars: [bar('2026-10-26', 90000), bar('2026-10-29', 91000)],
+      chart: { gaps: [], observations: [] },
+      observedUntil: null,
+    }
+    expect(marketSummary(data, 'buy')).toMatchObject({
+      change: 1000,
+      changePercent: (1000 / 90000) * 100,
+      previous: { day: '2026-10-26' },
     })
-    expect(preview).toMatchObject({ quoteCount: 0, protectedQuoteCount: 1 })
+    expect(marketSummary({ ...data, bars: [bar('2026-10-29')] }, 'buy').change).toBeNull()
+    expect(marketSummary(data, 'regular').price).toBeNull()
+  })
+  it('三个月按日历回退，处理月底与闰年', () => {
+    expect(historyRange('threeMonths', new Date('2026-05-31T01:00:00Z'))).toEqual({
+      from: '2026-02-28',
+      to: '2026-05-31',
+    })
+    expect(historyRange('year', new Date('2024-02-29T01:00:00Z')).from).toBe('2023-02-28')
   })
 })

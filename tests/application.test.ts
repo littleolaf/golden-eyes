@@ -1,4 +1,4 @@
-/** 文件功能：在临时数据库、固定时钟和模拟邮件中验证完整链路、事务、调度、去重和恢复；不启动服务。 */
+/** 檔案功能：在临时数据库、固定时钟和模拟邮件中验证完整链路、事务、调度、去重和恢复；不启动服务。 */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -395,7 +395,8 @@ describe('调度、历史和持久化', () => {
       '开始日期',
     )
   })
-  it.each([1200, 1201, 1500])('历史 %i 条时图表正常返回并保留极值，完整历史仍能导出', (count) => {
+  it.each([1200, 1201, 1500])('当日 %i 条时分时完整返回，日归档保留极值且明细仍能导出', (count) => {
+    clock = Date.parse('2026-10-08T01:00:00.000Z')
     const app = makeApp()
     for (let index = 0; index < count; index++) {
       clock += 1000
@@ -415,8 +416,7 @@ describe('调度、历史和持久化', () => {
       view: 'chart',
     })
     expect(result.total).toBe(count)
-    if (count > 1200) expect(result.rows.length).toBeLessThan(count)
-    else expect(result.rows).toHaveLength(count)
+    expect(result.rows).toHaveLength(count)
     expect(result.rows.some((row) => row.buyPriceCents === 11111)).toBe(true)
     expect(result.rows.some((row) => row.buyPriceCents === 99999)).toBe(true)
     expect(result.rows.some((row) => row.redeemPriceCents === 10101)).toBe(true)

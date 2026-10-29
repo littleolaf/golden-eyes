@@ -1,4 +1,4 @@
-/** 文件功能：请求固定工行接口并验证产品与整数分价格；仅该域名允许旧式 TLS 连接，始终验证证书。 */
+/** 檔案功能：請求固定工行報價，驗證產品、整數分價格及行情日期。輸出含主動、贖回、定投與當日高低價；關聯日歸檔，僅此域名允許舊式 TLS，始終驗證憑證。 */
 import https from 'node:https'
 import { constants } from 'node:crypto'
 import { setTimeout as delay } from 'node:timers/promises'
@@ -6,6 +6,7 @@ import { z } from 'zod'
 import { PRODUCT_CODE, PRODUCTS, type ProductCode, type CollectedQuote } from '../../shared/types'
 import { parsePriceInput } from '../../shared/format'
 import { CollectorError } from './errors'
+import { validCalendarDay } from '../../shared/dates'
 // 每次请求最多十五秒，暂时性错误最多重试两次，间隔两秒和五秒。
 const REQUEST_TIMEOUT = 15000
 const RETRY_DELAYS = [2000, 5000]
@@ -21,6 +22,11 @@ const yuanPrice = z
   .transform(parsePriceInput)
   .refine((value) => value !== null)
   .transform((value) => value!)
+// 空字串視作未提供；非法日期拒絕整筆，避免寫入錯誤的行情日。
+const quoteDate = z.preprocess(
+  (value) => (value === '' ? undefined : value),
+  z.string().refine(validCalendarDay).optional(),
+)
 
 /** 分别校验两个接口的成功码、产品和价格字段；缺失或重复产品均不保存。 */
 export function parseIcbcResponse(
@@ -66,6 +72,8 @@ function parseAccumulationResponse(body: unknown): CollectedQuote {
       RegPrice: yuanPrice.optional(),
       HighPrice: yuanPrice.optional(),
       LowPrice: yuanPrice.optional(),
+      ActiveDate: quoteDate,
+      RegDate: quoteDate,
     })
     .safeParse(targets[0])
   if (!quote.success) throw new CollectorError('工行返回的积存金价格异常，本次报价未保存。')
@@ -75,6 +83,8 @@ function parseAccumulationResponse(body: unknown): CollectedQuote {
     regularPriceCents: quote.data.RegPrice ?? null,
     highPriceCents: quote.data.HighPrice ?? null,
     lowPriceCents: quote.data.LowPrice ?? null,
+    activeDate: quote.data.ActiveDate ?? null,
+    regularDate: quote.data.RegDate ?? null,
   }
 }
 

@@ -1,7 +1,7 @@
 /**
- * 文件功能：将真实报价及已确认观察区间转为带空点的图表数据，供监控与历史共用。
+ * 檔案功能：保留的舊時間線轉換工具，將真實報價和已確認觀察轉成空點資料；新行情圖表改用 shared/market.ts。
  * 输入输出：采样报价、服务端空档和筛选边界，输出双价格点及空档；空点不代表零价，也不写入历史。
- * 关联文件：PriceChart.client.vue、chart-history.ts、图表测试；旧接口缺少空档时按三分钟保守断线。
+ * 相關檔案：chart-history.ts、舊介面相容資料；缺少空檔欄位時保守以三分鐘斷線。
  */
 import type { GoldQuote, HistoryChartData, HistoryGap } from './types'
 

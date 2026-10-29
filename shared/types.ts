@@ -1,4 +1,4 @@
-/** 文件功能：前后端共享数据类型；价格一律使用整数分，时间一律保存 UTC，SMTP 密码仅存在服务端。 */
+/** 檔案功能：前後端報價、日歸檔、圖表及提醒介面；價格為整數分、時間為 UTC，銀行行情日期保留原日曆日期。相關檔案：market.ts、Store、useGoldHistory。注意：SMTP 密碼僅留服務端，提醒可脫離已收縮的明細。 */
 export const PRODUCT_CODE = '080020000501'
 export const ACCUMULATION_PRODUCT_CODE = '080020000521'
 export const PRODUCT_CODES = [PRODUCT_CODE, ACCUMULATION_PRODUCT_CODE] as const
@@ -18,6 +18,8 @@ export interface CollectedQuote {
   regularPriceCents?: number | null
   highPriceCents?: number | null
   lowPriceCents?: number | null
+  activeDate?: string | null
+  regularDate?: string | null
 }
 export interface GoldQuote extends CollectedQuote {
   id: number
@@ -81,7 +83,7 @@ export interface NotificationEvent {
   product: ProductCode
   id: number
   ruleId: number
-  quoteId: number
+  quoteId: number | null
   ruleName: string
   priceType: PriceType
   conditionLabel: string
@@ -107,6 +109,7 @@ export interface HistoryQuery {
 }
 export interface HistoryResponse {
   product: ProductCode
+  day?: string
   rows: GoldQuote[]
   total: number
   page: number
@@ -136,19 +139,51 @@ export interface NotificationsResponse {
   page: number
   pageSize: number
 }
-export type HistoryPreset = 'week' | 'month' | 'year' | 'threeYears' | 'fiveYears' | 'all'
+export type HistoryPreset =
+  'week' | 'month' | 'threeMonths' | 'year' | 'threeYears' | 'fiveYears' | 'all'
+export type MarketRange = 'month' | 'threeMonths' | 'year' | 'threeYears' | 'fiveYears'
+export type MarketPriceType = PriceType | 'regular'
+export type MarketMode = 'intraday' | 'day' | 'week' | 'month'
+/** 每個價格口徑獨立的一日 OHLC；首末時間和高低價來源用於揭示本地採樣範圍。 */
+export interface DailyBar {
+  day: string
+  priceType: MarketPriceType
+  openCents: number
+  closeCents: number
+  highCents: number
+  lowCents: number
+  firstAt: string
+  lastAt: string
+  sampleCount: number
+  highLowSource: 'sample' | 'bank'
+}
+export interface MarketChartQuery {
+  product: ProductCode
+  mode: 'daily' | 'intraday'
+  range: MarketRange
+}
+export interface MarketChartResponse extends MarketChartQuery {
+  day: string
+  latest: GoldQuote | null
+  rows: GoldQuote[]
+  bars: DailyBar[]
+  chart: HistoryChartData
+  observedUntil: string | null
+}
 export interface StorageStats {
   totalBytes: number
   databaseBytes: number
   auxiliaryBytes: number
   reusableBytes: number
   quoteCount: number
+  archiveCount: number
   notificationCount: number
   products: {
     product: ProductCode
     count: number
     oldestAt: string | null
     newestAt: string | null
+    archiveCount: number
   }[]
   checkedAt: string
 }

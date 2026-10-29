@@ -1,4 +1,4 @@
-<!-- 文件功能：系统设置的数据占用与日期清理；先预览再确认，保护最新报价、保留日期的观察与未结束提醒，整理存储独立执行。 -->
+<!-- 檔案功能：設定頁顯示明細與日歸檔占用，預覽確認後清理明細；最新快照、日歸檔與提醒快照獨立保留，整理不改業務記錄。相關檔案：storage API、Store。 -->
 <script setup lang="ts">
 import { mdiDatabaseOutline, mdiTrashCanOutline, mdiRefresh, mdiClose } from '@mdi/js'
 import {
@@ -39,7 +39,7 @@ watch(filter, () => {
   confirmed.value = false
   dialog.value = false
 })
-/** 预览只读取数据；清理按钮在条数明确且用户确认后才出现可执行状态。 */
+/** 預覽只讀取資料；清理按鈕須待數量明確且使用者確認後才啟用。 */
 async function previewCleanup() {
   error.value = ''
   const checked = cleanupPreviewSchema.safeParse(filter)
@@ -61,7 +61,7 @@ async function previewCleanup() {
     previewing.value = false
   }
 }
-/** 提交展示过的范围和条数；后端发现数据变化时要求重新预览，失败保留日期和产品。 */
+/** 提交已展示的範圍與數量；資料變動則要求重新預覽，失敗保留輸入。 */
 async function cleanupHistory() {
   if (!preview.value || !confirmed.value || cleaning.value) return
   cleaning.value = true
@@ -80,7 +80,9 @@ async function cleanupHistory() {
     })
     storage.data.value = result.stats
     // 清理成功后使历史、走势和通知缓存失效，保留当前邮件与采集表单的输入。
-    clearNuxtData((key) => /^(history-list|history-chart|monitor-chart|alert-events)-/.test(key))
+    clearNuxtData((key) =>
+      /^(gold-records|gold-chart|history-list|history-chart|monitor-chart|alert-events)-/.test(key),
+    )
     dialog.value = false
     preview.value = null
     notify(
@@ -115,7 +117,7 @@ async function compactStorage() {
     <div class="section-heading">
       <div>
         <h2>数据管理</h2>
-        <p>查看实际占用，按产品和日期清理历史。</p>
+        <p>查看明细与日归档占用，按产品和日期清理明细。</p>
       </div>
       <v-btn
         variant="text"
@@ -138,7 +140,7 @@ async function compactStorage() {
         </p>
       </div>
       <div>
-        <span class="small muted">历史报价</span>
+        <span class="small muted">保留明细</span>
         <p class="storage-value number">
           {{ storage.data.value ? `${count(storage.data.value.quoteCount)} 条` : '—' }}
         </p>
@@ -158,7 +160,9 @@ async function compactStorage() {
       >
         <div>
           <strong>{{ productName(item.product) }}</strong>
-          <span class="small muted">{{ count(item.count) }} 条</span>
+          <span class="small muted">
+            {{ count(item.count) }} 条明细 · {{ count(item.archiveCount) }} 个归档日
+          </span>
         </div>
         <p class="small muted">
           {{
@@ -170,10 +174,11 @@ async function compactStorage() {
       </div>
     </div>
     <p class="small muted mt-4">
-      如意金积存只新增变价报价；积存金保存每次采集。一分钟采集时，按三百六十五天估算，积存金每年约有五十二万条记录。
+      如意金积存保留最近10次变价，积存金保留当日全部查询。每日报价与日K长期归档，共
+      {{ count(storage.data.value?.archiveCount ?? 0) }} 个归档日。
     </p>
     <form class="storage-cleanup" @submit.prevent="previewCleanup">
-      <h3>清理历史</h3>
+      <h3>清理明细</h3>
       <div class="form-grid">
         <v-select
           v-model="filter.product"
@@ -192,7 +197,7 @@ async function compactStorage() {
         hide-details
       />
       <p class="small muted">
-        所选日期当天会保留。最新报价、跨保留日期的观察记录及仍有关联提醒的报价会保留；规则、比较起点和设置保持不变。
+        所选日期当天会保留。清理仅移除明细，最新报价、日归档、提醒价格快照、规则和设置均保留。
       </p>
       <v-alert v-if="error" type="error" variant="tonal" role="alert">{{ error }}</v-alert>
       <div class="inline-actions">

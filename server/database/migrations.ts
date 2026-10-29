@@ -1,4 +1,4 @@
-/** 文件功能：创建及升级五张核心表；第三版补充连续采集信息，保留原报价、提醒与配置，迁移由 Store 在事务中执行。 */
+/** 檔案功能：SQLite 增量結構遷移；第四版分離最新快照、每日首價與 OHLC、提醒外鍵可留空；第五版加入回填完成防護。輸入為既有版本，輸出為新結構；Store 先備份再於同一交易回填、核對及收縮。 */
 export const migrations = [
   {
     version: 1,
@@ -64,5 +64,46 @@ ALTER TABLE gold_quotes ADD COLUMN break_before INTEGER CHECK(break_before IN (0
 ALTER TABLE gold_quotes ADD COLUMN continuity_limit_ms INTEGER NOT NULL DEFAULT 180000 CHECK(continuity_limit_ms > 0);
 ALTER TABLE scheduler_state ADD COLUMN continuity_interrupted INTEGER NOT NULL DEFAULT 0 CHECK(continuity_interrupted IN (0,1));
 `,
+  },
+  {
+    version: 4,
+    sql: `
+ALTER TABLE gold_quotes ADD COLUMN active_date TEXT;
+ALTER TABLE gold_quotes ADD COLUMN regular_date TEXT;
+CREATE TABLE latest_quote_snapshots (
+  product TEXT PRIMARY KEY NOT NULL, quote_json TEXT NOT NULL
+);
+CREATE TABLE ruyi_daily_quotes (
+  day TEXT PRIMARY KEY NOT NULL, sample_at TEXT NOT NULL, quote_json TEXT NOT NULL
+);
+CREATE TABLE accumulation_daily_bars (
+  day TEXT NOT NULL, price_type TEXT NOT NULL CHECK(price_type IN ('buy','redeem','regular')),
+  open_cents INTEGER NOT NULL CHECK(open_cents > 0), close_cents INTEGER NOT NULL CHECK(close_cents > 0),
+  high_cents INTEGER NOT NULL CHECK(high_cents > 0), low_cents INTEGER NOT NULL CHECK(low_cents > 0),
+  first_at TEXT NOT NULL, last_at TEXT NOT NULL, sample_count INTEGER NOT NULL CHECK(sample_count > 0),
+  high_low_source TEXT NOT NULL CHECK(high_low_source IN ('sample','bank')),
+  PRIMARY KEY(day, price_type),
+  CHECK(low_cents <= open_cents AND low_cents <= close_cents AND high_cents >= open_cents AND high_cents >= close_cents)
+);
+CREATE TABLE alert_events_v4 (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, rule_id INTEGER NOT NULL REFERENCES alert_rules(id),
+  quote_id INTEGER REFERENCES gold_quotes(id) ON DELETE SET NULL, rule_name TEXT NOT NULL,
+  price_type TEXT NOT NULL, condition_label TEXT NOT NULL,
+  previous_price_cents INTEGER NOT NULL, price_cents INTEGER NOT NULL,
+  collected_at TEXT NOT NULL, created_at TEXT NOT NULL, status TEXT NOT NULL,
+  attempt_count INTEGER NOT NULL DEFAULT 0, last_error TEXT, next_attempt_at TEXT, sent_at TEXT,
+  product TEXT NOT NULL CHECK(product IN ('080020000501','080020000521')),
+  UNIQUE(rule_id, quote_id)
+);
+INSERT INTO alert_events_v4 SELECT id,rule_id,quote_id,rule_name,price_type,condition_label,previous_price_cents,price_cents,collected_at,created_at,status,attempt_count,last_error,next_attempt_at,sent_at,product FROM alert_events;
+DROP TABLE alert_events;
+ALTER TABLE alert_events_v4 RENAME TO alert_events;
+CREATE INDEX events_queue ON alert_events(status, next_attempt_at);
+CREATE INDEX events_product ON alert_events(product, id);
+`,
+  },
+  {
+    version: 5,
+    sql: `CREATE TABLE IF NOT EXISTS market_archive_state(id INTEGER PRIMARY KEY CHECK(id=1), completed_at TEXT NOT NULL);`,
   },
 ]

@@ -1,4 +1,4 @@
-/** 文件功能：通过 Zod 统一接口和表单校验；拒绝额外字段和不合法价格，错误消息保持简体中文。 */
+/** 檔案功能：以 Zod 驗證報價、行情、設定與清理介面；拒絕多餘欄位及非法輸入，回傳簡體中文錯誤。相關檔案：shared/types.ts、server/api。 */
 import { z } from 'zod'
 import { PRODUCT_CODE, PRODUCT_CODES } from './types'
 import { calendarDay, validCalendarDay } from './dates'
@@ -77,6 +77,14 @@ export const historySchema = z
       .transform((value) => value === 'true' || value === '1'),
     view: z.enum(['list', 'chart']).default('list'),
     format: z.enum(['json', 'csv']).default('json'),
+  })
+  .strict()
+/** 日歸檔與當日分時分開查詢；價格切換、周月聚合在前端完成。 */
+export const marketChartSchema = z
+  .object({
+    product: productSchema.default(PRODUCT_CODE),
+    mode: z.enum(['daily', 'intraday']).default('daily'),
+    range: z.enum(['month', 'threeMonths', 'year', 'threeYears', 'fiveYears']).default('month'),
   })
   .strict()
 const cleanupFields = {

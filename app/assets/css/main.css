@@ -1,4 +1,4 @@
-/* 文件功能：纯中文界面的主题、留白、局部玻璃和响应式样式；主题优先于组件首屏默认色，减少动画时取消非必要效果。 */
+/* 檔案功能：中文主題、局部玻璃與響應式佈局；行情工具列內嵌圖表，桌面側欄於手機移至圖下。輸入為主題與視窗尺寸，輸出共用樣式；參數集中於語義色彩，減少動畫時關閉非必要效果。 */
 :root {
   --bg: #f5f7fa;
   --surface: #ffffff;
@@ -1158,5 +1158,310 @@ h3 {
   }
   .glass-glint {
     display: none;
+  }
+}
+
+/* 行情面板：顏色以漲跌語義命名，數字和正負號同時表達方向。 */
+.market-panel {
+  padding: 28px;
+  min-width: 0;
+}
+.market-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  margin-bottom: 18px;
+}
+.market-heading h2 {
+  font-size: 22px;
+}
+.market-heading p {
+  margin-top: 4px;
+}
+.market-history-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  white-space: nowrap;
+}
+.market-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding-bottom: 20px;
+}
+.market-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.market-tabs button {
+  min-height: 44px;
+  padding: 8px 14px;
+  border-radius: 12px;
+  font-size: 14px;
+  color: var(--muted);
+  border: 1px solid transparent;
+  transition: background 0.15s;
+}
+.market-tabs button:hover {
+  background: var(--soft);
+}
+.market-tabs button.selected {
+  color: var(--gold);
+  background: var(--soft);
+  border-color: var(--border);
+  font-weight: 600;
+}
+.market-tabs button:focus-visible,
+.market-price-select select:focus-visible {
+  outline: 2px solid var(--gold);
+  outline-offset: 3px;
+}
+.market-price-select select {
+  min-height: 44px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  padding: 8px 30px 8px 12px;
+  color: var(--ink);
+  background-color: var(--surface);
+  font-size: 14px;
+  appearance: auto;
+  cursor: pointer;
+}
+.market-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 234px;
+  gap: 24px;
+  align-items: stretch;
+}
+.market-chart-stage {
+  position: relative;
+  min-width: 0;
+  min-height: 410px;
+}
+.market-chart-wrapper {
+  height: 100%;
+  min-height: 410px;
+}
+.market-summary {
+  border-left: 1px solid var(--border);
+  padding-left: 24px;
+  min-width: 0;
+}
+.market-summary-heading {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  margin-bottom: 12px;
+}
+.market-summary-heading h3 {
+  font-size: 16px;
+}
+.market-facts {
+  margin: 0;
+}
+.market-facts > div {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 10px;
+  padding: 5px 0;
+}
+.market-facts dt {
+  color: var(--muted);
+  font-size: 13px;
+}
+.market-facts dd {
+  margin: 0;
+  font-size: 17px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.market-facts abbr {
+  cursor: help;
+  text-decoration: underline dotted var(--border);
+  text-underline-offset: 4px;
+}
+.market-change {
+  display: flex;
+  align-items: baseline;
+  gap: 12px;
+  padding-top: 12px;
+  border-top: 1px solid var(--border);
+  margin-top: 10px;
+}
+.market-change strong {
+  font-size: 25px;
+  font-weight: 600;
+}
+.market-change span {
+  font-size: 16px;
+}
+.market-up {
+  color: var(--error);
+}
+.market-down {
+  color: var(--success);
+}
+.market-basis {
+  font-size: 12px;
+  margin: 1px 0 12px;
+}
+.market-reference-facts dd {
+  font-size: 15px;
+}
+.market-reference-date {
+  font-size: 12px;
+  margin-top: 8px;
+}
+.market-updated {
+  margin-top: 14px;
+  padding-top: 12px;
+  border-top: 1px solid var(--border);
+  font-size: 12px;
+}
+.market-ma {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 20px;
+  margin: -4px 0 12px;
+  font-size: 12px;
+}
+.market-ma strong {
+  font-weight: 400;
+  margin-left: 4px;
+}
+.ma-0 {
+  color: var(--error);
+}
+.ma-1 {
+  color: var(--chart-redeem);
+}
+.ma-2 {
+  color: #8060bc;
+}
+.ma-3 {
+  color: var(--success);
+}
+:root[data-theme='dark'] .ma-2 {
+  color: #b9a3f0;
+}
+.market-data {
+  border-top: 1px solid var(--border);
+  margin-top: 18px;
+  padding-top: 12px;
+}
+.market-data summary {
+  cursor: pointer;
+  min-height: 32px;
+  display: list-item;
+  width: fit-content;
+}
+.market-data .table-wrap {
+  max-height: 320px;
+  overflow: auto;
+  margin-top: 8px;
+}
+@media (max-width: 900px) {
+  .market-grid {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 18px;
+  }
+  .market-chart-stage,
+  .market-chart-wrapper {
+    min-height: 320px;
+    height: 320px;
+  }
+  .market-summary {
+    border-left: 0;
+    border-top: 1px solid var(--border);
+    padding: 18px 0 0;
+  }
+  .market-facts {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 0 24px;
+  }
+  .market-facts > div {
+    flex-wrap: wrap;
+    gap: 4px 12px;
+  }
+  .market-reference-facts {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+  .market-summary-heading {
+    margin-bottom: 8px;
+  }
+  .market-change {
+    padding-top: 10px;
+    margin-top: 12px;
+  }
+}
+@media (max-width: 600px) {
+  .market-panel {
+    padding: 20px 16px;
+  }
+  .market-heading {
+    gap: 8px;
+    margin-bottom: 12px;
+  }
+  .market-heading h2 {
+    font-size: 20px;
+  }
+  .market-tabs {
+    gap: 4px;
+  }
+  .market-tabs button {
+    padding: 8px;
+    font-size: 13px;
+  }
+  .market-toolbar {
+    gap: 10px;
+    padding-bottom: 12px;
+  }
+  .market-price-select {
+    margin-left: auto;
+  }
+  .market-price-select select {
+    font-size: 13px;
+  }
+  .market-chart-stage,
+  .market-chart-wrapper {
+    height: 290px;
+    min-height: 290px;
+  }
+  .market-facts {
+    gap: 0 12px;
+  }
+  .market-facts > div {
+    display: block;
+  }
+  .market-facts dt {
+    font-size: 12px;
+    margin-bottom: 3px;
+  }
+  .market-facts dd {
+    font-size: 17px;
+  }
+  .market-reference-facts {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 4px 16px;
+  }
+  .market-reference-facts > div {
+    display: flex;
+  }
+  .market-reference-facts dd {
+    font-size: 14px;
+  }
+  .market-reference-facts dt {
+    margin: 0;
+  }
+  .market-ma {
+    gap: 6px 12px;
+    font-size: 12px;
   }
 }
