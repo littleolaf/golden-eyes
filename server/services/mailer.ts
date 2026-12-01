@@ -1,4 +1,4 @@
-/** 文件功能：发送中文通知和测试邮件；只确认邮件服务器接受，暂时性拒绝可重试，投递结果不确定须人工确认。 */
+/** 檔案功能：從同筆查價的提醒快照產生單封郵件並以 SMTP 傳送。輸出為純文字及轉義的 HTML；寄送結果不明時須人工確認。 */
 import nodemailer from 'nodemailer'
 import type { PrivateSettings } from '../database/store'
 import type { NotificationEvent } from '../../shared/types'
@@ -26,18 +26,32 @@ function message(subject: string, lines: string[]): MailMessage {
     html: `<div lang="zh-CN" style="font-family:Arial,sans-serif;line-height:1.8;color:#19212D"><h1 style="font-size:22px">黄金眼</h1>${lines.map((line) => `<p>${escapeHtml(line)}</p>`).join('')}</div>`,
   }
 }
-export function alertMessage(event: NotificationEvent): MailMessage {
-  return message(`黄金眼｜${productName(event.product)}｜${event.ruleName}`, [
-    `黄金产品：${productName(event.product)}`,
-    `价格提醒：${event.ruleName}`,
-    `监控价格：${priceTypeLabel(event.priceType)}`,
-    `当前价格：${formatPrice(event.priceCents)} 元/克`,
-    `上次比较价格：${formatPrice(event.previousPriceCents)} 元/克`,
-    `提醒条件：${event.conditionLabel}`,
-    `采集时间：${formatTime(event.collectedAt)}（北京时间）`,
+/** 依觸發順序列出同一次查價命中的規則與各自的比較值。 */
+export function alertMessage(events: NotificationEvent[]): MailMessage {
+  const first = events[0]!
+  const subject = events.length === 1 ? first.ruleName : `${events.length} 条价格提醒`
+  const details = events.flatMap((event) => {
+    const referenceLabel = {
+      legacy: '上次比较价格',
+      trailing: '原追踪基准',
+      once: '目标价',
+    }[event.ruleMode]
+    return [
+      '',
+      `${event.ruleName} · ${priceTypeLabel(event.priceType, event.product)} ${formatPrice(event.priceCents)} 元/克`,
+      `${referenceLabel}：${formatPrice(event.previousPriceCents)} 元/克`,
+      `提醒条件：${event.conditionLabel}`,
+    ]
+  })
+  return message(`黄金眼｜${productName(first.product)}｜${subject}`, [
+    `黄金产品：${productName(first.product)}`,
+    `采集时间：${formatTime(first.collectedAt)}（北京时间）`,
+    ...details,
+    '',
     '本提醒依据采集到的报价判断，实际交易价格以银行页面为准。',
   ])
 }
+/** 產生供使用者核對收件情況的測試信。 */
 export function testMessage(): MailMessage {
   return message('黄金眼｜测试邮件', [
     '这是一封来自黄金眼的测试邮件。',

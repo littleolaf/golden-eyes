@@ -1,4 +1,4 @@
-<!-- 檔案功能：設定頁顯示明細與日歸檔占用，預覽確認後清理明細；最新快照、日歸檔與提醒快照獨立保留，整理不改業務記錄。相關檔案：storage API、Store。 -->
+<!-- 檔案功能：在獨立設定面板顯示空間及日歸檔；按產品的明細與清理控制集中於可展開的維護區，清理前預覽並確認。相關檔案：storage API。 -->
 <script setup lang="ts">
 import { mdiDatabaseOutline, mdiTrashCanOutline, mdiRefresh, mdiClose } from '@mdi/js'
 import {
@@ -113,12 +113,9 @@ async function compactStorage() {
 }
 </script>
 <template>
-  <section class="panel form-section">
-    <div class="section-heading">
-      <div>
-        <h2>数据管理</h2>
-        <p>查看明细与日归档占用，按产品和日期清理明细。</p>
-      </div>
+  <section id="storage" class="panel settings-storage">
+    <div class="storage-heading">
+      <h2>数据管理</h2>
       <v-btn
         variant="text"
         class="icon-button"
@@ -126,7 +123,7 @@ async function compactStorage() {
         :disabled="busy"
         @click="storage.refresh()"
       >
-        <AppIcon :path="mdiRefresh" />
+        <AppIcon :path="mdiRefresh" :size="18" />
       </v-btn>
     </div>
     <v-alert v-if="storage.error.value" type="error" variant="tonal">
@@ -140,93 +137,97 @@ async function compactStorage() {
         </p>
       </div>
       <div>
-        <span class="small muted">保留明细</span>
+        <span class="small muted">明细</span>
         <p class="storage-value number">
           {{ storage.data.value ? `${count(storage.data.value.quoteCount)} 条` : '—' }}
         </p>
       </div>
       <div>
-        <span class="small muted">可复用空间</span>
+        <span class="small muted">归档</span>
         <p class="storage-value number">
-          {{ storage.data.value ? formatBytes(storage.data.value.reusableBytes) : '—' }}
+          {{ storage.data.value ? `${count(storage.data.value.archiveCount)} 天` : '—' }}
         </p>
       </div>
     </div>
-    <div class="storage-products">
-      <div
-        v-for="item in storage.data.value?.products ?? []"
-        :key="item.product"
-        class="storage-product"
-      >
-        <div>
-          <strong>{{ productName(item.product) }}</strong>
-          <span class="small muted">
-            {{ count(item.count) }} 条明细 · {{ count(item.archiveCount) }} 个归档日
-          </span>
-        </div>
-        <p class="small muted">
-          {{
-            item.oldestAt
-              ? `${formatTime(item.oldestAt)} 至 ${formatTime(item.newestAt)}`
-              : '还没有历史记录'
-          }}
-        </p>
-      </div>
-    </div>
-    <p class="small muted mt-4">
-      如意金积存保留最近10次变价，积存金保留当日全部查询。每日报价与日K长期归档，共
-      {{ count(storage.data.value?.archiveCount ?? 0) }} 个归档日。
-    </p>
-    <form class="storage-cleanup" @submit.prevent="previewCleanup">
-      <h3>清理明细</h3>
-      <div class="form-grid">
-        <v-select
-          v-model="filter.product"
-          label="清理产品"
-          :items="products"
-          :disabled="busy"
-          hide-details="auto"
-        />
-        <DateField v-model="filter.before" label="清理此日期之前" :max="today" :disabled="busy" />
-      </div>
-      <v-checkbox
-        v-model="filter.includeCompletedNotifications"
-        label="同时清理已发送或已取消的提醒记录"
-        :disabled="busy"
-        color="primary"
-        hide-details
-      />
+    <details class="manage-maintenance">
+      <summary>数据维护</summary>
       <p class="small muted">
-        所选日期当天会保留。清理仅移除明细，最新报价、日归档、提醒价格快照、规则和设置均保留。
+        可复用空间 {{ storage.data.value ? formatBytes(storage.data.value.reusableBytes) : '—' }}。
       </p>
-      <v-alert v-if="error" type="error" variant="tonal" role="alert">{{ error }}</v-alert>
-      <div class="inline-actions">
-        <v-btn
-          type="submit"
-          variant="outlined"
-          :loading="previewing"
-          :disabled="busy || !storage.data.value"
+      <div class="storage-products">
+        <div
+          v-for="item in storage.data.value?.products ?? []"
+          :key="item.product"
+          class="storage-product"
         >
-          <AppIcon :path="mdiTrashCanOutline" class="mr-2" />
-          预览清理
+          <div>
+            <strong>{{ productName(item.product) }}</strong>
+            <span class="small muted">
+              {{ count(item.count) }} 条明细 · {{ count(item.archiveCount) }} 个归档日
+            </span>
+          </div>
+          <p class="small muted">
+            {{
+              item.oldestAt
+                ? `${formatTime(item.oldestAt)} 至 ${formatTime(item.newestAt)}`
+                : '还没有历史记录'
+            }}
+          </p>
+        </div>
+      </div>
+      <form class="storage-cleanup" @submit.prevent="previewCleanup">
+        <h3>清理明细</h3>
+        <div class="form-grid">
+          <v-select
+            v-model="filter.product"
+            label="清理产品"
+            :items="products"
+            :disabled="busy"
+            hide-details="auto"
+          />
+          <DateField v-model="filter.before" label="清理此日期之前" :max="today" :disabled="busy" />
+        </div>
+        <v-checkbox
+          v-model="filter.includeCompletedNotifications"
+          label="同时清理已发送或已取消的提醒记录"
+          :disabled="busy"
+          color="primary"
+          hide-details
+        />
+        <p class="small muted">
+          所选日期当天会保留。清理仅移除明细，最新报价、日归档、提醒价格快照、规则和设置均保留。
+        </p>
+        <v-alert v-if="error" type="error" variant="tonal" role="alert">{{ error }}</v-alert>
+        <div class="inline-actions">
+          <v-btn
+            type="submit"
+            variant="outlined"
+            :loading="previewing"
+            :disabled="busy || !storage.data.value"
+          >
+            <AppIcon :path="mdiTrashCanOutline" class="mr-2" />
+            预览清理
+          </v-btn>
+        </div>
+      </form>
+      <div class="storage-maintenance">
+        <div>
+          <h3>整理存储</h3>
+          <p class="small muted">
+            清理后的空间可继续使用。需要缩小文件时再整理，可能需要短暂等待。
+          </p>
+        </div>
+        <v-btn
+          variant="outlined"
+          :loading="compacting"
+          :disabled="busy || !storage.data.value"
+          @click="compactStorage"
+        >
+          <AppIcon :path="mdiDatabaseOutline" class="mr-2" />
+          整理存储
         </v-btn>
       </div>
-    </form>
-    <div class="storage-maintenance">
-      <div>
-        <h3>整理存储</h3>
-        <p class="small muted">清理后的空间可继续使用。需要缩小文件时再整理，可能需要短暂等待。</p>
-      </div>
-      <v-btn
-        variant="outlined"
-        :loading="compacting"
-        :disabled="busy || !storage.data.value"
-        @click="compactStorage"
-      >
-        <AppIcon :path="mdiDatabaseOutline" class="mr-2" />
-        整理存储
-      </v-btn>
-    </div>
+    </details>
     <v-dialog
       v-model="dialog"
       max-width="520"

@@ -1,4 +1,4 @@
-/** 檔案功能：在临时数据库、固定时钟和模拟邮件中验证完整链路、事务、调度、去重和恢复；不启动服务。 */
+/** 檔案功能：以暫存 SQLite、固定時鐘及模擬郵件驗證應用流程、交易、調度與寄送復原。 */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -298,7 +298,7 @@ describe('邮件持久化和失败恢复', () => {
   it('发送中断后的重启标记待确认，不自动补寄', async () => {
     const first = makeApp()
     const event = pendingEvent(first)
-    expect(first.store.claimMail(first.timestamp())?.id).toBe(event.id)
+    expect(first.store.claimMail(first.timestamp())[0]?.id).toBe(event.id)
     await first.close()
     const send = vi.fn(async () => {})
     const second = makeApp({ mailer: { send, close: () => {} } })

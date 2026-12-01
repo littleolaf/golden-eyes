@@ -1,505 +1,683 @@
-<!-- 文件功能：管理提醒和触发记录；两种产品分别缓存列表，切换只更新内容，保留页面及表单实例。 -->
+<!-- 檔案功能：依產品分開快取低價買入、贖回、舊規則及觸發記錄；規則各自使用直排面板，頁首操作切換記錄，輪詢只讀本地介面。 -->
 <script setup lang="ts">
-import { mdiPlus, mdiPencilOutline, mdiTrashCanOutline, mdiClose } from '@mdi/js'
-import type {
-  AlertRule,
-  NotificationsResponse,
-  NotificationEvent,
-  PriceType,
-  Condition,
-  ProductCode,
-} from '../../shared/types'
-import { PRODUCTS } from '../../shared/types'
+import { mdiClose, mdiPencilOutline, mdiTrashCanOutline } from '@mdi/js'
+import AlertDirectionCard from '../components/AlertDirectionCard.vue'
+import { calendarDay } from '../../shared/dates'
 import {
   formatPrice,
   formatTime,
+  notificationLabels,
   parsePriceInput,
   priceTypeLabel,
   ruleConditionLabel,
-  notificationLabels,
-  productName,
 } from '../../shared/format'
 import { ruleSchema } from '../../shared/schemas'
+import {
+  PRODUCTS,
+  type AlertMode,
+  type AlertRule,
+  type Condition,
+  type NotificationEvent,
+  type NotificationsResponse,
+  type Overview,
+  type PriceType,
+  type ProductCode,
+  type RuleUpdate,
+} from '../../shared/types'
+
 useHead({ title: '价格提醒 · 黄金眼' })
 const { product } = useProductSelection()
-const eventPages = reactive<Record<ProductCode, number>>({
+const pages = reactive<Record<ProductCode, number>>({
   '080020000501': 1,
   '080020000521': 1,
 })
-// 预先读取两个产品，以固定请求键保留各自数据，避免切换时先清空列表再重新读取。
-const ruleResponses = await Promise.all(
-  PRODUCTS.map((item) =>
-    useFetch<AlertRule[]>('/api/alerts', {
-      key: `alert-rules-${item.code}`,
-      query: { product: item.code },
-    }),
+const [overview, ruleResponses, eventResponses] = await Promise.all([
+  useFetch<Overview>('/api/overview', { key: 'alerts-overview' }),
+  Promise.all(
+    PRODUCTS.map(({ code }) =>
+      useFetch<AlertRule[]>('/api/alerts', {
+        key: `alert-rules-${code}`,
+        query: { product: code },
+      }),
+    ),
   ),
-)
-const eventResponses = await Promise.all(
-  PRODUCTS.map((item) =>
-    useFetch<NotificationsResponse>('/api/notifications', {
-      key: `alert-events-${item.code}`,
-      query: computed(() => ({ product: item.code, page: eventPages[item.code] })),
-    }),
+  Promise.all(
+    PRODUCTS.map(({ code }) =>
+      useFetch<NotificationsResponse>('/api/notifications', {
+        key: `alert-events-${code}`,
+        query: computed(() => ({ product: code, page: pages[code] })),
+      }),
+    ),
   ),
+])
+const { notify } = useFeedback()
+const tab = ref<'rules' | 'events'>('rules')
+const viewAnchor = ref<HTMLElement | null>(null)
+
+/** 切換規則或記錄時，將焦點移到新面板，方便鍵盤使用者繼續操作。 */
+async function showView(view: 'rules' | 'events') {
+  tab.value = view
+  await nextTick()
+  viewAnchor.value?.focus()
+}
+const productIndex = computed(() => PRODUCTS.findIndex(({ code }) => code === product.value))
+const rules = computed(() => ruleResponses[productIndex.value]!)
+const events = computed(() => eventResponses[productIndex.value]!)
+const monitor = computed(() =>
+  overview.data.value?.products.find((item) => item.product === product.value),
 )
-const selectedIndex = computed(() => PRODUCTS.findIndex((item) => item.code === product.value))
-const rules = computed(() => ruleResponses[selectedIndex.value]!)
-const events = computed(() => eventResponses[selectedIndex.value]!)
+const quote = computed(() => monitor.value?.quote)
+const staleDay = computed(() =>
+  quote.value?.activeDate && quote.value.activeDate !== calendarDay()
+    ? quote.value.activeDate
+    : null,
+)
+const mailReady = computed(() => overview.data.value?.settings.mailStatus?.configured)
+const legacy = computed(
+  () => rules.value.data.value?.filter((rule) => rule.mode === 'legacy') ?? [],
+)
+const directions = computed(() =>
+  (['buy', 'redeem'] as const).map((priceType) => {
+    const items = rules.value.data.value?.filter((rule) => rule.priceType === priceType) ?? []
+    return {
+      priceType,
+      quoteCents:
+        (priceType === 'buy' ? quote.value?.buyPriceCents : quote.value?.redeemPriceCents) ?? null,
+      tracking: items.find((rule) => rule.mode === 'trailing'),
+      alarms: items.filter((rule) => rule.mode === 'once'),
+    }
+  }),
+)
 const eventPage = computed({
-  get: () => eventPages[product.value],
+  get: () => pages[product.value],
   set: (page: number) => {
-    eventPages[product.value] = page
+    pages[product.value] = page
   },
 })
-async function refreshLists() {
-  await Promise.all([...ruleResponses, ...eventResponses].map((response) => response.refresh()))
+const eventPages = computed(() => {
+  const value = events.value.data.value
+  return value ? Math.max(1, Math.ceil(value.total / value.pageSize)) : 1
+})
+const batches = computed(() => {
+  const groups = new Map<string | number, NotificationEvent[]>()
+  for (const item of events.value.data.value?.rows ?? []) {
+    const key = item.deliveryBatchId ?? item.id
+    const group = groups.get(key)
+    if (group) group.push(item)
+    else groups.set(key, [item])
+  }
+  return Array.from(groups, ([key, rows]) => ({ key, rows }))
+})
+
+/** 重新整理規則與觸發記錄，產品切換可即時使用各自的快取。 */
+async function refresh() {
+  await Promise.all([
+    overview.refresh(),
+    ...ruleResponses.map((item) => item.refresh()),
+    ...eventResponses.map((item) => item.refresh()),
+  ])
 }
-const { notify } = useFeedback()
-useVisiblePolling(refreshLists)
-const dialog = ref(false)
+useVisiblePolling(refresh)
+
+const editorOpen = ref(false)
 const saving = ref(false)
+const changing = ref(false)
+const editError = ref('')
 const deleting = ref<AlertRule | null>(null)
-const confirming = ref<NotificationEvent | null>(null)
-const busyRule = ref<number | null>(null)
-const busyEvent = ref<number | null>(null)
-const formError = ref('')
-const fieldErrors = ref<Record<string, string>>({})
-const form = reactive({
-  product: product.value as ProductCode,
+const confirmRetry = ref<NotificationEvent | null>(null)
+const retrying = ref(false)
+let editorTrigger: HTMLElement | null = null
+const editor = reactive({
   id: null as number | null,
-  name: '',
+  mode: 'once' as AlertMode,
+  product: product.value,
   priceType: 'buy' as PriceType,
+  name: '',
   condition: 'lte' as Condition,
-  threshold: '',
+  amount: '',
   min: '',
   max: '',
   enabled: true,
+  completedAt: null as string | null,
 })
-const productItems = PRODUCTS.map((item) => ({ title: item.name, value: item.code }))
-const visibleRules = computed(() => rules.value.data.value)
-const selectedEvents = computed(() => events.value.data.value)
-const visibleEvents = computed(() => selectedEvents.value?.rows)
-const priceItems = [
-  { title: '买入价', value: 'buy' },
-  { title: '赎回价', value: 'redeem' },
-]
+
+const productItems = PRODUCTS.map(({ code, name }) => ({ title: name, value: code }))
+const priceItems = computed(() =>
+  (['buy', 'redeem'] as const).map((value) => ({
+    title: priceTypeLabel(value, editor.product),
+    value,
+  })),
+)
 const conditionItems = [
-  { title: '高价提醒（不低于）', value: 'gte' },
-  { title: '低价提醒（不高于）', value: 'lte' },
-  { title: '区间提醒（包含两端）', value: 'between' },
+  { title: '不高于', value: 'lte' },
+  { title: '不低于', value: 'gte' },
+  { title: '介于两者之间', value: 'between' },
 ]
-const conditionHint = computed(() => {
-  if (form.condition === 'between') return '价格在区间内时提醒，包含下限和上限。'
-  return form.condition === 'lte' ? '价格不高于门槛时提醒。' : '价格不低于门槛时提醒。'
+const editorTitle = computed(() => {
+  if (editor.mode === 'legacy') return '编辑原有规则'
+  if (editor.mode === 'trailing') return editor.id ? '重设追踪基准' : '设置追踪基准'
+  return editor.id ? '编辑一次性提醒' : '新增一次性提醒'
 })
-function openRule(rule?: AlertRule) {
-  Object.assign(form, {
-    product: rule?.product ?? product.value,
+const editorQuote = computed(() => {
+  const current = overview.data.value?.products.find(
+    (item) => item.product === editor.product,
+  )?.quote
+  if (current?.activeDate && current.activeDate !== calendarDay()) return null
+  return (editor.priceType === 'buy' ? current?.buyPriceCents : current?.redeemPriceCents) ?? null
+})
+const pricePreview = computed(() => {
+  const operator =
+    editor.mode === 'trailing'
+      ? editor.priceType === 'buy'
+        ? '<'
+        : '>'
+      : editor.priceType === 'buy'
+        ? '≤'
+        : '≥'
+  const value = parsePriceInput(editor.amount)
+  return `${priceTypeLabel(editor.priceType, editor.product)} ${operator} ${value === null ? '—' : '¥' + formatPrice(value)}`
+})
+const currentlyReached = computed(() => {
+  const amount = parsePriceInput(editor.amount)
+  if (amount === null || editorQuote.value === null) return false
+  return editor.priceType === 'buy' ? editorQuote.value <= amount : editorQuote.value >= amount
+})
+
+/** 從方向卡帶入產品及價種；保留發起控制項，以便關閉編輯器後回復焦點。 */
+function openEditor(mode: AlertMode, priceType: PriceType, rule?: AlertRule) {
+  editorTrigger = document.activeElement instanceof HTMLElement ? document.activeElement : null
+  const value = mode === 'trailing' ? rule?.referenceCents : rule?.thresholdCents
+  Object.assign(editor, {
     id: rule?.id ?? null,
+    mode,
+    product: rule?.product ?? product.value,
+    priceType,
     name: rule?.name ?? '',
-    priceType: rule?.priceType ?? 'buy',
     condition: rule?.condition ?? 'lte',
-    threshold: rule?.thresholdCents ? (rule.thresholdCents / 100).toFixed(2) : '',
-    min: rule?.minCents ? (rule.minCents / 100).toFixed(2) : '',
-    max: rule?.maxCents ? (rule.maxCents / 100).toFixed(2) : '',
+    amount: value == null ? '' : (value / 100).toFixed(2),
+    min: rule?.minCents == null ? '' : (rule.minCents / 100).toFixed(2),
+    max: rule?.maxCents == null ? '' : (rule.maxCents / 100).toFixed(2),
     enabled: rule?.enabled ?? true,
+    completedAt: rule?.completedAt ?? null,
   })
-  formError.value = ''
-  fieldErrors.value = {}
-  dialog.value = true
+  editError.value = ''
+  editorOpen.value = true
 }
-/** 表单直接换算为整数分并复用后端校验；失败不关闭对话框，不清空用户输入。 */
-async function saveRule() {
-  fieldErrors.value = {}
-  formError.value = ''
-  const input = {
-    product: form.product,
-    name: form.name,
-    priceType: form.priceType,
-    condition: form.condition,
-    enabled: form.enabled,
-    ...(form.condition === 'between'
-      ? { minCents: parsePriceInput(form.min), maxCents: parsePriceInput(form.max) }
-      : { thresholdCents: parsePriceInput(form.threshold) }),
-  }
-  const checked = ruleSchema.safeParse(input)
-  if (!checked.success) {
-    for (const issue of checked.error.issues) {
-      const key = String(issue.path[0])
-      fieldErrors.value[key] = /[\u4e00-\u9fff]/.test(issue.message)
-        ? issue.message
-        : '请填写有效内容。'
-    }
-    formError.value = '请检查标出的内容。'
-    return
-  }
-  saving.value = true
-  try {
-    await $fetch(form.id ? `/api/alerts/${form.id}` : '/api/alerts', {
-      method: form.id ? 'PATCH' : 'POST',
-      body: checked.data,
+
+function restoreFocus() {
+  editorTrigger?.focus()
+  editorTrigger = null
+}
+
+/** 儲存明確的基準或目標修改。既有規則以原本格式校驗與提交。 */
+async function saveEditor() {
+  editError.value = ''
+  const amount = parsePriceInput(editor.amount)
+  const url = editor.id ? `/api/alerts/${editor.id}` : '/api/alerts'
+  let body: Record<string, unknown>
+  if (editor.mode === 'legacy') {
+    const checked = ruleSchema.safeParse({
+      product: editor.product,
+      name: editor.name,
+      enabled: editor.enabled,
+      priceType: editor.priceType,
+      condition: editor.condition,
+      ...(editor.condition === 'between'
+        ? { minCents: parsePriceInput(editor.min), maxCents: parsePriceInput(editor.max) }
+        : { thresholdCents: amount }),
     })
-    product.value = checked.data.product
-    dialog.value = false
-    notify('价格提醒已保存。')
-    await refreshLists()
-  } catch (error) {
-    formError.value = errorMessage(error)
-  } finally {
-    saving.value = false
+    if (!checked.success) {
+      editError.value = checked.error.issues[0]?.message ?? '请检查提醒条件。'
+      return
+    }
+    body = checked.data
+  } else {
+    if (amount === null) {
+      editError.value = '请输入大于零的价格，最多两位小数。'
+      return
+    }
+    body = editor.id
+      ? { thresholdCents: amount }
+      : {
+          product: editor.product,
+          priceType: editor.priceType,
+          mode: editor.mode,
+          thresholdCents: amount,
+        }
   }
-}
-async function toggleRule(rule: AlertRule) {
-  busyRule.value = rule.id
-  try {
-    await $fetch(`/api/alerts/${rule.id}`, { method: 'PATCH', body: { enabled: !rule.enabled } })
-    notify(rule.enabled ? '提醒已停用，尚未发送的任务已取消。' : '提醒已启用，并建立新的比较起点。')
-    await refreshLists()
-  } catch (error) {
-    notify(errorMessage(error), true)
-  } finally {
-    busyRule.value = null
-  }
-}
-async function deleteRule() {
-  if (!deleting.value) return
   saving.value = true
   try {
-    await $fetch(`/api/alerts/${deleting.value.id}`, { method: 'DELETE', body: {} })
-    deleting.value = null
-    notify('提醒已删除，历史记录已保留。')
-    await refreshLists()
+    await $fetch(url, { method: editor.id ? 'PATCH' : 'POST', body })
+    editorOpen.value = false
+    notify(editor.mode === 'trailing' ? '追踪基准已保存。' : '提醒已保存。')
+    await refresh()
   } catch (error) {
-    notify(errorMessage(error), true)
+    editError.value = errorMessage(error)
   } finally {
     saving.value = false
   }
 }
-async function retryEvent(event: NotificationEvent) {
-  busyEvent.value = event.id
+
+/** 啟停及再次啟用不改動已保存的目標或追蹤基準。 */
+async function changeRule(rule: AlertRule, update: RuleUpdate) {
+  if (changing.value) return
+  changing.value = true
   try {
-    await $fetch(`/api/notifications/${event.id}/retry`, { method: 'POST', body: {} })
-    confirming.value = null
-    notify('已加入补寄队列。')
-    await events.value.refresh()
+    await $fetch(`/api/alerts/${rule.id}`, { method: 'PATCH', body: update })
+    await refresh()
+    notify('enabled' in update && !update.enabled ? '提醒已暂停。' : '提醒已启用。')
   } catch (error) {
     notify(errorMessage(error), true)
   } finally {
-    busyEvent.value = null
+    changing.value = false
   }
 }
-const retryable = (event: NotificationEvent) =>
-  ['failed', 'uncertain', 'not_configured'].includes(event.status) &&
-  rules.value.data.value?.some((rule) => rule.id === event.ruleId && rule.enabled)
-function requestRetry(event: NotificationEvent) {
-  if (event.status === 'uncertain') confirming.value = event
-  else void retryEvent(event)
+
+/** 由追蹤編輯器開啟刪除確認；先關閉編輯層再顯示確認。 */
+function promptTrackingRemoval() {
+  const rule = rules.value.data.value?.find((item) => item.id === editor.id)
+  if (!rule) return
+  editorOpen.value = false
+  deleting.value = rule
 }
+
+async function removeRule() {
+  if (!deleting.value || changing.value) return
+  changing.value = true
+  try {
+    await $fetch(`/api/alerts/${deleting.value.id}`, { method: 'DELETE' })
+    deleting.value = null
+    await refresh()
+    notify('提醒已删除。')
+  } catch (error) {
+    notify(errorMessage(error), true)
+  } finally {
+    changing.value = false
+  }
+}
+
+/** 每批只提供一個補寄動作，確認後交由服務端處理同批事件。 */
+function retryCandidate(rows: NotificationEvent[]) {
+  if (!mailReady.value || rows.some((row) => row.status === 'sent' || row.status === 'sending'))
+    return
+  return rows.find(
+    (row) =>
+      ['failed', 'uncertain', 'not_configured'].includes(row.status) &&
+      rules.value.data.value?.some((rule) => rule.id === row.ruleId && rule.enabled),
+  )
+}
+function requestRetry(rows: NotificationEvent[]) {
+  const item = retryCandidate(rows)
+  if (!item) return
+  if (rows.some((row) => row.status === 'uncertain')) confirmRetry.value = item
+  else void retry(item)
+}
+async function retry(item: NotificationEvent) {
+  if (retrying.value) return
+  retrying.value = true
+  try {
+    await $fetch(`/api/notifications/${item.id}/retry`, { method: 'POST', body: {} })
+    confirmRetry.value = null
+    await events.value.refresh()
+    notify('已将这封邮件加入补寄队列。')
+  } catch (error) {
+    notify(errorMessage(error), true)
+  } finally {
+    retrying.value = false
+  }
+}
+const referenceLabels = { legacy: '上次比较价', trailing: '原追踪基准', once: '目标价' } as const
 </script>
+
 <template>
   <div class="page-stack">
-    <PageHeading title="价格提醒" description="设定价格条件，变化达标时通过邮件通知。">
-      <v-btn color="primary" @click="openRule()">
-        <AppIcon :path="mdiPlus" class="mr-2" />
-        新增提醒
-      </v-btn>
+    <PageHeading title="价格提醒">
+      <button
+        type="button"
+        class="manage-text-button alert-view-action"
+        @click="showView(tab === 'rules' ? 'events' : 'rules')"
+      >
+        {{ tab === 'rules' ? '查看触发记录' : '返回提醒规则' }}
+      </button>
     </PageHeading>
-    <ProductSelector v-model="product" />
-    <v-alert v-if="rules.error.value" type="error" variant="tonal">
-      无法读取价格提醒，请检查网络后重试。
-      <v-btn variant="text" @click="rules.refresh()">重新读取</v-btn>
-    </v-alert>
-    <section class="rules-stage" :aria-busy="rules.status.value === 'pending'">
-      <div v-if="rules.status.value === 'pending' && !visibleRules" class="panel" role="status">
-        正在读取提醒…
-      </div>
-      <div v-else-if="visibleRules?.length" class="rule-list">
-        <article
-          v-for="rule in visibleRules"
-          :key="rule.id"
-          :class="['panel', 'rule-row', { disabled: !rule.enabled }]"
-        >
-          <div>
-            <h2>{{ rule.name }}</h2>
-            <p class="rule-description">
-              {{ productName(rule.product) }} · {{ priceTypeLabel(rule.priceType) }} ·
-              {{ ruleConditionLabel(rule) }}
-            </p>
-            <span class="small muted">
-              {{ rule.enabled ? '已启用' : '已停用' }}
-              <template v-if="rule.lastTriggeredAt">
-                · 最近触发 {{ formatTime(rule.lastTriggeredAt) }}
-              </template>
-            </span>
-          </div>
-          <div class="rule-actions">
-            <v-switch
-              :model-value="rule.enabled"
-              :aria-label="`${rule.enabled ? '停用' : '启用'}${rule.name}`"
-              color="primary"
-              hide-details
-              :loading="busyRule === rule.id"
-              :disabled="busyRule !== null"
-              @update:model-value="toggleRule(rule)"
-            />
-            <v-btn
-              variant="text"
-              class="icon-button"
-              :aria-label="`编辑${rule.name}`"
-              @click="openRule(rule)"
-            >
-              <AppIcon :path="mdiPencilOutline" />
-            </v-btn>
-            <v-btn
-              variant="text"
-              class="icon-button"
-              :aria-label="`删除${rule.name}`"
-              @click="deleting = rule"
-            >
-              <AppIcon :path="mdiTrashCanOutline" />
-            </v-btn>
-          </div>
-        </article>
-      </div>
-      <div v-else class="panel rule-empty">
-        <EmptyState
-          title="还没有价格提醒"
-          description="添加高价、低价或区间条件，留意你关心的价格。"
-        >
-          <v-btn variant="outlined" @click="openRule()">新增提醒</v-btn>
-        </EmptyState>
-      </div>
-    </section>
-    <p class="muted small">
-      新建、修改条件或重新启用时，以最新报价建立比较起点。只有所监控的价格变动且满足条件才触发；未配置邮件时会保留记录。
-    </p>
-    <section class="panel">
-      <div class="section-heading">
-        <div>
-          <h2>触发记录</h2>
-          <p>保留价格变化与每次邮件发送状态</p>
-        </div>
-      </div>
-      <div class="events-stage" :aria-busy="events.status.value === 'pending'">
-        <v-alert v-if="events.error.value" type="error" variant="tonal">
-          触发记录暂时无法读取。
-          <v-btn variant="text" @click="events.refresh()">重新读取</v-btn>
-        </v-alert>
-        <p
-          v-else-if="events.status.value === 'pending' && !selectedEvents"
-          role="status"
-          class="muted"
-        >
-          正在读取记录…
+
+    <div class="alert-context">
+      <ProductSelector v-model="product" />
+      <div class="alert-context-details">
+        <p v-if="tab === 'rules'" class="small muted">
+          {{
+            staleDay
+              ? '行情日期 ' + staleDay
+              : monitor?.monitor.lastSuccessAt
+                ? '查价 ' + formatTime(monitor.monitor.lastSuccessAt, true)
+                : '等待报价'
+          }}
         </p>
-        <div v-else-if="visibleEvents?.length" class="event-list">
-          <article v-for="event in visibleEvents" :key="event.id" class="event-row">
-            <div>
-              <h3>{{ event.ruleName }}</h3>
-              <p class="muted small mt-2">
-                {{ productName(event.product) }} · {{ formatTime(event.collectedAt) }} ·
-                {{ priceTypeLabel(event.priceType) }} ·
-                {{ event.conditionLabel }}
-              </p>
-              <p class="mt-2">
-                <span class="number muted">{{ formatPrice(event.previousPriceCents) }}</span>
-                <span class="muted">→</span>
-                <strong class="number event-price">{{ formatPrice(event.priceCents) }}</strong>
-                <span class="small muted">元/克</span>
-              </p>
-              <div class="event-status small">
-                <span :class="{ 'event-error': ['failed', 'uncertain'].includes(event.status) }">
-                  {{ notificationLabels[event.status] }}
-                </span>
-                <span v-if="event.attemptCount" class="muted">
-                  本轮尝试 {{ event.attemptCount }} 次
-                </span>
-                <span v-if="event.nextAttemptAt" class="muted">
-                  下次重试 {{ formatTime(event.nextAttemptAt) }}
-                </span>
-              </div>
-              <p v-if="event.lastError" class="event-error">{{ event.lastError }}</p>
-            </div>
-            <v-btn
-              v-if="retryable(event)"
-              variant="outlined"
-              size="small"
-              :loading="busyEvent === event.id"
-              :disabled="busyEvent !== null"
-              @click="requestRetry(event)"
-            >
-              手动补寄
-            </v-btn>
-          </article>
-        </div>
-        <EmptyState
-          v-else
-          title="还没有触发记录"
-          description="所监控的价格发生变化并达标后，通知会显示在这里。"
-        />
+        <NuxtLink v-if="mailReady === false" class="manage-text-button" to="/settings#mail">
+          配置邮件通知
+        </NuxtLink>
       </div>
-      <div v-if="(selectedEvents?.total ?? 0) > 30" class="pagination">
-        <v-btn variant="text" :disabled="eventPage === 1" @click="eventPage--">上一页</v-btn>
-        <span>第 {{ eventPage }} 页</span>
-        <v-btn
-          variant="text"
-          :disabled="eventPage * 30 >= (selectedEvents?.total ?? 0)"
-          @click="eventPage++"
-        >
-          下一页
-        </v-btn>
-      </div>
-    </section>
-    <v-dialog
-      v-model="dialog"
-      max-width="560"
-      :persistent="saving"
-      aria-labelledby="rule-dialog-title"
-      aria-describedby="rule-dialog-description"
+    </div>
+
+    <div
+      v-if="tab === 'rules'"
+      ref="viewAnchor"
+      class="page-stack"
+      role="region"
+      tabindex="-1"
+      aria-label="提醒规则"
+      :aria-busy="rules.status.value === 'pending' && !rules.data.value"
     >
-      <v-card class="rule-dialog">
-        <header class="rule-dialog-header">
-          <div>
-            <h2 id="rule-dialog-title">{{ form.id ? '编辑价格提醒' : '新增价格提醒' }}</h2>
-            <p id="rule-dialog-description">选择产品和价格条件，变化达标时发送邮件。</p>
-          </div>
-          <v-btn
-            variant="text"
-            class="icon-button"
-            aria-label="关闭价格提醒表单"
-            :disabled="saving"
-            @click="dialog = false"
+      <v-alert v-if="rules.error.value" type="error" variant="tonal">
+        无法读取价格提醒。
+        <button type="button" class="manage-text-button" @click="rules.refresh()">重新读取</button>
+      </v-alert>
+
+      <AlertDirectionCard
+        v-for="direction in directions"
+        :key="direction.priceType"
+        v-bind="direction"
+        :product="product"
+        :busy="changing"
+        :unavailable="!rules.data.value"
+        @track="openEditor('trailing', direction.priceType, direction.tracking)"
+        @add="openEditor('once', direction.priceType)"
+        @edit="openEditor('once', $event.priceType, $event)"
+        @toggle="changeRule($event, { enabled: !$event.enabled })"
+        @rearm="changeRule($event, { rearm: true })"
+        @remove="deleting = $event"
+      />
+
+      <details v-if="legacy.length" class="panel manage-legacy">
+        <summary>
+          原有规则
+          <span class="muted number">{{ legacy.length }}</span>
+        </summary>
+        <ul class="alert-alarm-list">
+          <li v-for="rule in legacy" :key="rule.id" class="alert-alarm-item">
+            <div>
+              <strong>{{ rule.name }}</strong>
+              <p class="muted small">
+                {{ priceTypeLabel(rule.priceType, rule.product) }} ·
+                {{ ruleConditionLabel(rule) }}
+              </p>
+            </div>
+            <div class="manage-actions">
+              <button
+                type="button"
+                role="switch"
+                class="manage-switch"
+                :aria-checked="rule.enabled"
+                :aria-label="rule.name"
+                :disabled="changing"
+                @click="changeRule(rule, { enabled: !rule.enabled })"
+              >
+                <span />
+              </button>
+              <button
+                type="button"
+                class="manage-icon-button"
+                aria-label="编辑原有规则"
+                :disabled="changing"
+                @click="openEditor('legacy', rule.priceType, rule)"
+              >
+                <AppIcon :path="mdiPencilOutline" :size="17" />
+              </button>
+              <button
+                type="button"
+                class="manage-icon-button"
+                aria-label="删除原有规则"
+                :disabled="changing"
+                @click="deleting = rule"
+              >
+                <AppIcon :path="mdiTrashCanOutline" :size="17" />
+              </button>
+            </div>
+          </li>
+        </ul>
+      </details>
+    </div>
+
+    <section v-else ref="viewAnchor" class="panel alert-events" tabindex="-1" aria-label="触发记录">
+      <h2>触发记录</h2>
+      <v-alert v-if="events.error.value" type="error" variant="tonal">
+        无法读取触发记录。
+        <button type="button" class="manage-text-button" @click="events.refresh()">重新读取</button>
+      </v-alert>
+      <p
+        v-else-if="!events.data.value && events.status.value === 'pending'"
+        role="status"
+        class="muted"
+      >
+        正在读取触发记录…
+      </p>
+      <p v-else-if="batches.length === 0" class="muted">暂无触发记录。</p>
+      <article v-for="batch in batches" :key="batch.key" class="alert-event-batch">
+        <header>
+          <time :datetime="batch.rows[0]!.collectedAt">
+            {{ formatTime(batch.rows[0]!.collectedAt) }}
+          </time>
+          <span v-if="batch.rows.length > 1" class="small muted">
+            {{ batch.rows.length }} 条触发 · 同一封邮件
+          </span>
+          <button
+            v-if="retryCandidate(batch.rows)"
+            class="manage-button"
+            type="button"
+            :disabled="retrying"
+            @click="requestRetry(batch.rows)"
           >
-            <AppIcon :path="mdiClose" />
-          </v-btn>
+            补寄邮件
+          </button>
         </header>
-        <form class="rule-dialog-form" @submit.prevent="saveRule">
-          <div class="rule-dialog-fields">
+        <div v-for="event in batch.rows" :key="event.id" class="alert-event-row">
+          <div>
+            <h3>{{ event.ruleName }}</h3>
+            <p v-if="event.ruleMode === 'legacy'" class="muted small">{{ event.conditionLabel }}</p>
+            <p class="muted small">
+              {{ referenceLabels[event.ruleMode] }} {{ formatPrice(event.previousPriceCents) }} ·
+              {{ priceTypeLabel(event.priceType, event.product) }}
+              <strong>{{ formatPrice(event.priceCents) }}</strong>
+              元/克
+            </p>
+          </div>
+          <div>
+            <span class="manage-state" :data-active="event.status === 'sent'">
+              {{ notificationLabels[event.status] }}
+            </span>
+            <p v-if="event.attemptCount > 1" class="muted small">
+              本轮尝试 {{ event.attemptCount }} 次
+            </p>
+            <p v-if="event.nextAttemptAt" class="muted small">
+              下次重试 {{ formatTime(event.nextAttemptAt, true) }}
+            </p>
+            <p v-if="event.lastError" class="muted small">{{ event.lastError }}</p>
+          </div>
+        </div>
+      </article>
+      <v-pagination
+        v-if="eventPages > 1"
+        v-model="eventPage"
+        :length="eventPages"
+        :total-visible="5"
+        density="comfortable"
+      />
+    </section>
+
+    <v-dialog
+      v-model="editorOpen"
+      content-class="manage-editor-position"
+      :persistent="saving"
+      aria-labelledby="alert-editor-title"
+      @after-leave="restoreFocus"
+    >
+      <v-card class="manage-editor-panel" elevation="0">
+        <header class="manage-editor-heading">
+          <div>
+            <h2 id="alert-editor-title">{{ editorTitle }}</h2>
+            <p v-if="editor.mode !== 'legacy'" class="muted small">
+              {{ productItems.find((item) => item.value === editor.product)?.title }} ·
+              {{ priceTypeLabel(editor.priceType, editor.product) }}
+            </p>
+          </div>
+          <button
+            class="manage-icon-button"
+            type="button"
+            aria-label="关闭编辑"
+            :disabled="saving"
+            @click="editorOpen = false"
+          >
+            <AppIcon :path="mdiClose" :size="20" />
+          </button>
+        </header>
+        <form class="manage-editor-form" @submit.prevent="saveEditor">
+          <div v-if="editor.mode === 'legacy'" class="manage-field-grid">
+            <v-text-field v-model="editor.name" label="提醒名称" hide-details="auto" />
             <v-select
-              v-model="form.product"
-              label="黄金产品"
+              v-model="editor.product"
+              label="产品"
               :items="productItems"
-              :error-messages="fieldErrors.product"
+              hide-details="auto"
+            />
+            <v-select
+              v-model="editor.priceType"
+              label="监控价格"
+              :items="priceItems"
+              hide-details="auto"
+            />
+            <v-select
+              v-model="editor.condition"
+              label="条件"
+              :items="conditionItems"
+              hide-details="auto"
+            />
+          </div>
+          <div
+            v-if="editor.mode === 'legacy' && editor.condition === 'between'"
+            class="manage-field-grid"
+          >
+            <v-text-field
+              v-model="editor.min"
+              label="区间下限"
+              suffix="元/克"
+              inputmode="decimal"
               hide-details="auto"
             />
             <v-text-field
-              v-model="form.name"
-              label="提醒名称"
-              :error-messages="fieldErrors.name"
-              maxlength="60"
+              v-model="editor.max"
+              label="区间上限"
+              suffix="元/克"
+              inputmode="decimal"
               hide-details="auto"
             />
-            <div class="form-grid">
-              <v-select
-                v-model="form.priceType"
-                label="监控价格"
-                :items="priceItems"
-                :error-messages="fieldErrors.priceType"
-                hide-details="auto"
-              />
-              <v-select
-                v-model="form.condition"
-                label="提醒条件"
-                :items="conditionItems"
-                hide-details="auto"
-              />
-            </div>
-            <div class="rule-dialog-condition">
-              <div v-if="form.condition === 'between'" class="form-grid">
-                <v-text-field
-                  v-model="form.min"
-                  label="区间下限"
-                  suffix="元/克"
-                  inputmode="decimal"
-                  :error-messages="fieldErrors.minCents"
-                  hide-details="auto"
-                />
-                <v-text-field
-                  v-model="form.max"
-                  label="区间上限"
-                  suffix="元/克"
-                  inputmode="decimal"
-                  :error-messages="fieldErrors.maxCents"
-                  hide-details="auto"
-                />
-              </div>
-              <v-text-field
-                v-else
-                v-model="form.threshold"
-                label="价格门槛"
-                suffix="元/克"
-                inputmode="decimal"
-                :error-messages="fieldErrors.thresholdCents"
-                hide-details="auto"
-              />
-              <p class="small muted">{{ conditionHint }}</p>
-            </div>
-            <div class="rule-dialog-enabled">
-              <div>
-                <span id="rule-enabled-label">启用提醒</span>
-                <p>同价不重复提醒，只有价格变化且达标时通知。</p>
-              </div>
-              <v-switch
-                v-model="form.enabled"
-                aria-labelledby="rule-enabled-label"
-                color="primary"
-                hide-details
-                density="compact"
-              />
-            </div>
-            <v-alert v-if="formError" type="error" variant="tonal" role="alert">
-              {{ formError }}
-            </v-alert>
           </div>
-          <footer class="rule-dialog-footer">
-            <v-btn variant="text" :disabled="saving" @click="dialog = false">取消</v-btn>
-            <v-btn type="submit" color="primary" :loading="saving">保存提醒</v-btn>
+          <template v-else>
+            <div v-if="editor.mode !== 'legacy'" class="manage-rule-preview" aria-live="polite">
+              <strong class="number">{{ pricePreview }}</strong>
+              <p class="small muted">
+                {{
+                  editor.mode === 'trailing'
+                    ? '每次查到新价并突破基准时，通知并更新基准。'
+                    : editor.completedAt
+                      ? '保存目标价后，可再次启用这条提醒。'
+                      : currentlyReached
+                        ? '当前已达标，下次有效查价仍达标时提醒。'
+                        : '下次查价达标时提醒一次。'
+                }}
+              </p>
+            </div>
+            <v-text-field
+              v-model="editor.amount"
+              :label="editor.mode === 'trailing' ? '追踪基准' : '目标价'"
+              suffix="元/克"
+              inputmode="decimal"
+              hide-details="auto"
+              :autofocus="editor.mode !== 'legacy'"
+            />
+          </template>
+          <v-alert v-if="editError" type="error" variant="tonal" role="alert">
+            {{ editError }}
+          </v-alert>
+          <footer class="manage-editor-actions">
+            <button
+              v-if="editor.mode === 'trailing' && editor.id"
+              class="manage-text-button manage-delete-tracking"
+              type="button"
+              :disabled="saving"
+              @click="promptTrackingRemoval"
+            >
+              删除追踪
+            </button>
+            <button
+              class="manage-text-button"
+              type="button"
+              :disabled="saving"
+              @click="editorOpen = false"
+            >
+              取消
+            </button>
+            <v-btn type="submit" color="primary" rounded="pill" :loading="saving">
+              {{ editor.mode === 'trailing' ? '保存基准' : '保存提醒' }}
+            </v-btn>
           </footer>
         </form>
       </v-card>
     </v-dialog>
+
     <v-dialog
       :model-value="!!deleting"
-      aria-label="删除价格提醒"
-      max-width="460"
-      :persistent="saving"
-      @update:model-value="
-        (value) => {
-          if (!value) deleting = null
-        }
-      "
+      :persistent="changing"
+      max-width="420"
+      aria-labelledby="delete-alert-title"
+      @update:model-value="!$event && (deleting = null)"
     >
-      <v-card rounded="xl" class="dialog-body">
-        <h2>删除价格提醒</h2>
-        <p>删除“{{ deleting?.name }}”后，尚未发送的任务会取消，已有触发记录会保留。</p>
-        <div class="dialog-actions">
-          <v-btn variant="text" :disabled="saving" @click="deleting = null">取消</v-btn>
-          <v-btn color="error" :loading="saving" @click="deleteRule">删除提醒</v-btn>
+      <v-card class="manage-confirm" elevation="0">
+        <h2 id="delete-alert-title">删除提醒</h2>
+        <p class="muted">
+          删除「{{ deleting?.name }}」并取消该规则尚未发送的通知。触发记录会保留。
+        </p>
+        <div class="manage-editor-actions">
+          <button
+            class="manage-text-button"
+            type="button"
+            :disabled="changing"
+            @click="deleting = null"
+          >
+            取消
+          </button>
+          <v-btn color="error" rounded="pill" :loading="changing" @click="removeRule">
+            删除提醒
+          </v-btn>
         </div>
       </v-card>
     </v-dialog>
+
     <v-dialog
-      :model-value="!!confirming"
-      aria-label="确认补寄邮件"
-      max-width="480"
-      @update:model-value="
-        (value) => {
-          if (!value) confirming = null
-        }
-      "
+      :model-value="!!confirmRetry"
+      :persistent="retrying"
+      max-width="420"
+      aria-labelledby="retry-alert-title"
+      @update:model-value="!$event && (confirmRetry = null)"
     >
-      <v-card rounded="xl" class="dialog-body">
-        <h2>确认后补寄</h2>
-        <p>这封邮件可能已经发送。请先检查收件箱和垃圾邮件；再次补寄可能收到重复邮件。</p>
-        <div class="dialog-actions">
-          <v-btn variant="text" @click="confirming = null">取消</v-btn>
+      <v-card class="manage-confirm" elevation="0">
+        <h2 id="retry-alert-title">确认补寄</h2>
+        <p class="muted">这封邮件可能已发送。请先检查收件箱和垃圾邮件，以免收到重复邮件。</p>
+        <div class="manage-editor-actions">
+          <button
+            class="manage-text-button"
+            type="button"
+            :disabled="retrying"
+            @click="confirmRetry = null"
+          >
+            取消
+          </button>
           <v-btn
             color="primary"
-            :loading="busyEvent !== null"
-            @click="confirming && retryEvent(confirming)"
+            rounded="pill"
+            :loading="retrying"
+            @click="confirmRetry && retry(confirmRetry)"
           >
-            已确认未收到，补寄
+            补寄邮件
           </v-btn>
         </div>
       </v-card>

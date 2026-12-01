@@ -1,9 +1,12 @@
-/** 文件功能：校验后新增提醒，并从最后成功报价建立比较起点。 */
+/** 檔案功能：校驗提醒建立請求；支援舊版完整條件及新版連續追蹤、一次性到價。相關檔案為 Store、shared/schemas.ts。 */
 import { api, validatedBody } from '../../utils/api'
-import { ruleSchema } from '../../../shared/schemas'
 import { getApplication } from '../../services/application'
+import { createAlertSchema } from '../../../shared/schemas'
+
 export default api(async (event) => {
-  const rule = await validatedBody(event, ruleSchema)
+  const input = await validatedBody(event, createAlertSchema)
   const app = getApplication()
-  return app.store.saveRule(rule, app.timestamp())
+  return 'mode' in input
+    ? app.store.createPriceAlert(input, app.timestamp())
+    : app.store.saveRule(input, app.timestamp())
 })

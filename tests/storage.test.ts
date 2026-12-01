@@ -353,7 +353,9 @@ describe('提醒、清理和迁移', () => {
       clock,
     )
     store.retryMail(event.id)
-    expect(store.claimMail(clock)).toMatchObject({ id: event.id, quoteId: null, status: 'sending' })
+    expect(store.claimMail(clock)).toMatchObject([
+      { id: event.id, quoteId: null, status: 'sending' },
+    ])
   })
   it('第三版WAL迁移前备份；全量日归档后只留当日明细，提醒与设置保留', () => {
     const path = join(directory, 'legacy.sqlite3')
@@ -381,7 +383,7 @@ describe('提醒、清理和迁移', () => {
       expect(upgraded.getEvent(1)).toMatchObject({ quoteId: null, status: 'not_configured' })
       expect(upgraded.getSettings().collectionIntervalMinutes).toBe(7)
       const check = new Database(path, { readonly: true })
-      expect(check.pragma('user_version', { simple: true })).toBe(5)
+      expect(check.pragma('user_version', { simple: true })).toBe(6)
       expect(check.pragma('foreign_key_check')).toEqual([])
       check.close()
     } finally {

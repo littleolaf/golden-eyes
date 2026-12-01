@@ -30,6 +30,25 @@ export const ruleSchema = z
     message: '区间下限不能高于上限。',
     path: ['minCents'],
   })
+// 舊版呼叫繼續傳入完整條件，新提醒由價格種類推導方向。
+export const createAlertSchema = z.union([
+  ruleSchema,
+  z
+    .object({
+      product: ruleFields.product,
+      priceType: ruleFields.priceType,
+      mode: z.enum(['trailing', 'once']),
+      thresholdCents: cents,
+      enabled: ruleFields.enabled,
+    })
+    .strict(),
+])
+export const updateAlertSchema = z.union([
+  z.object({ enabled: z.boolean() }).strict(),
+  z.object({ thresholdCents: cents }).strict(),
+  z.object({ rearm: z.literal(true) }).strict(),
+  ruleSchema,
+])
 const address = z.union([z.literal(''), z.email({ error: '请输入有效邮箱地址。' })])
 export const settingsSchema = z
   .object({

@@ -1,4 +1,4 @@
-/** 檔案功能：報價、日歸檔、提醒與設定資料層；採集交易同步快照、歸檔、事件及起點。輸入為驗證資料與時鐘，輸出不含 SMTP 密碼；日歸檔遷移先建立一致性備份，明細收縮不刪日歸檔。 */
+/** 檔案功能：管理 SQLite 報價、日歸檔、提醒與設定。Store 以交易保存報價、規則進度和郵件批次，遷移前驗證含 WAL 的備份；回應隱藏 SMTP 密碼。 */
 import Database from 'better-sqlite3'
 import { mkdirSync, statSync } from 'node:fs'
 import { basename, dirname, join } from 'node:path'
@@ -6,15 +6,20 @@ import { randomUUID } from 'node:crypto'
 import { migrations } from './migrations'
 import { MarketArchive, quoteColumns } from './market-archive'
 import { AppError } from '../services/errors'
-import { monitoredPrice, shouldNotify } from '../services/alert-engine'
-import { ruleConditionLabel } from '../../shared/format'
+import { monitoredPrice, triggerReference } from '../services/alert-engine'
+import { formatPrice, priceTypeLabel, ruleConditionLabel } from '../../shared/format'
 import { calendarDay, dayBoundary } from '../../shared/dates'
 import { continuityLimit, clipObservation } from '../utils/chart-history'
 import {
+  ACCUMULATION_PRODUCT_CODE,
   PRODUCT_CODE,
   PRODUCTS,
   type ProductCode,
+  type AlertMode,
   type AlertRule,
+  type MailTestResult,
+  type PriceAlertInput,
+  type RuleUpdate,
   type AppSettings,
   type CollectedQuote,
   type GoldQuote,
@@ -34,8 +39,12 @@ import {
   type HistoryCleanupResult,
 } from '../../shared/types'
 
-export type PrivateSettings = Omit<AppSettings, 'smtpPasswordConfigured'> & { smtpPassword: string }
-type StoredRule = AlertRule & { baselinePriceCents: number | null }
+export type PrivateSettings = Omit<AppSettings, 'smtpPasswordConfigured' | 'mailStatus'> & {
+  smtpPassword: string
+  mailRevision: number
+  lastMailTest: MailTestResult | null
+}
+type StoredRule = Omit<AlertRule, 'referenceCents'> & { baselinePriceCents: number | null }
 type RuleRow = Omit<StoredRule, 'enabled' | 'thresholdCents' | 'minCents' | 'maxCents'> & {
   enabled: number
   thresholdCents: number | null
@@ -50,9 +59,9 @@ type StoredMonitor = {
   lastManualRequestedAt: string | null
 }
 const ruleColumns =
-  'id, product, name, price_type AS priceType, condition, enabled, threshold_cents AS thresholdCents, min_cents AS minCents, max_cents AS maxCents, baseline_price_cents AS baselinePriceCents, created_at AS createdAt, updated_at AS updatedAt, last_triggered_at AS lastTriggeredAt'
+  'id, product, name, price_type AS priceType, condition, enabled, threshold_cents AS thresholdCents, min_cents AS minCents, max_cents AS maxCents, baseline_price_cents AS baselinePriceCents, created_at AS createdAt, updated_at AS updatedAt, last_triggered_at AS lastTriggeredAt, mode, completed_at AS completedAt'
 const eventColumns =
-  'id, product, rule_id AS ruleId, quote_id AS quoteId, rule_name AS ruleName, price_type AS priceType, condition_label AS conditionLabel, previous_price_cents AS previousPriceCents, price_cents AS priceCents, collected_at AS collectedAt, created_at AS createdAt, status, attempt_count AS attemptCount, last_error AS lastError, next_attempt_at AS nextAttemptAt, sent_at AS sentAt'
+  'id, product, rule_id AS ruleId, quote_id AS quoteId, rule_name AS ruleName, price_type AS priceType, condition_label AS conditionLabel, previous_price_cents AS previousPriceCents, price_cents AS priceCents, collected_at AS collectedAt, created_at AS createdAt, status, attempt_count AS attemptCount, last_error AS lastError, next_attempt_at AS nextAttemptAt, sent_at AS sentAt, rule_mode AS ruleMode, delivery_batch_id AS deliveryBatchId'
 const defaults: PrivateSettings = {
   monitoringEnabled: true,
   collectionIntervalMinutes: 1,
@@ -63,7 +72,25 @@ const defaults: PrivateSettings = {
   smtpPassword: '',
   fromAddress: '',
   recipientAddress: '',
+  mailRevision: 0,
+  lastMailTest: null,
 }
+
+// 任一寄件或連線欄位變更即使本次測試結果失效。
+const mailFields = [
+  'smtpHost',
+  'smtpPort',
+  'smtpSecurity',
+  'smtpUser',
+  'smtpPassword',
+  'fromAddress',
+  'recipientAddress',
+] as const
+const activeMailRule = 'r.enabled=1 AND r.deleted_at IS NULL AND r.product=e.product'
+const dueMail = "(e.status='pending' OR (e.status='failed' AND e.next_attempt_at<=?))"
+const retryableMail = "e.status IN ('failed','uncertain','not_configured')"
+
+/** 驗證已儲存的主機、地址與選用的認證欄位是否齊全。 */
 export function mailConfigured(settings: PrivateSettings): boolean {
   return !!(
     settings.smtpHost &&
@@ -72,11 +99,13 @@ export function mailConfigured(settings: PrivateSettings): boolean {
     ((!settings.smtpUser && !settings.smtpPassword) || (settings.smtpUser && settings.smtpPassword))
   )
 }
+/** 回傳規則及追蹤基準，隱藏舊規則內部比較值。 */
 function publicRule(row: RuleRow): AlertRule {
-  const { baselinePriceCents: _baseline, thresholdCents, minCents, maxCents, ...rest } = row
+  const { baselinePriceCents, thresholdCents, minCents, maxCents, ...rest } = row
   return {
     ...rest,
     enabled: !!row.enabled,
+    referenceCents: row.mode === 'trailing' ? baselinePriceCents : null,
     ...(thresholdCents === null ? {} : { thresholdCents }),
     ...(minCents === null ? {} : { minCents }),
     ...(maxCents === null ? {} : { maxCents }),
@@ -99,13 +128,18 @@ export class Store {
     this.db.pragma('busy_timeout = 5000')
     this.market = new MarketArchive(this.db)
     const version = this.db.pragma('user_version', { simple: true }) as number
-    if (version > migrations.at(-1)!.version) {
+    const latestVersion = migrations.at(-1)!.version
+    if (version > latestVersion) {
       this.db.close()
       throw new Error('数据库版本较新，请使用对应版本的黄金眼。')
     }
     this.migrationBackupPath = null
     try {
-      if (version > 0 && (version < 5 || !this.market.isReady()) && path !== ':memory:') {
+      if (
+        version > 0 &&
+        (version < latestVersion || !this.market.isReady()) &&
+        path !== ':memory:'
+      ) {
         const folder = join(dirname(path), 'backups')
         mkdirSync(folder, { recursive: true })
         this.migrationBackupPath = join(
@@ -122,28 +156,33 @@ export class Store {
           backup.close()
         }
       }
-      for (const migration of migrations.filter((item) => item.version > version)) {
-        this.db.transaction(() => {
-          this.db.exec(migration.sql)
-          if (migration.version >= 4) {
-            if (!this.market.isReady()) {
-              this.market.backfill()
-              this.market.markReady(this.now())
+      // 備份與交易之間，另一個熱重載實例可能已完成升級；先取得寫入鎖再確認版本。
+      this.db
+        .transaction(() => {
+          const currentVersion = this.db.pragma('user_version', { simple: true }) as number
+          if (currentVersion > latestVersion)
+            throw new Error('数据库版本较新，请使用对应版本的黄金眼。')
+          for (const migration of migrations.filter((item) => item.version > currentVersion)) {
+            this.db.exec(migration.sql)
+            if (migration.version >= 4) {
+              if (!this.market.isReady()) {
+                this.market.backfill()
+                this.market.markReady(this.now())
+              }
+              this.market.prune(this.now())
+              if ((this.db.pragma('foreign_key_check') as unknown[]).length)
+                throw new Error('迁移关联校验失败，已回滚。')
             }
-            this.market.prune(this.now())
-            if ((this.db.pragma('foreign_key_check') as unknown[]).length)
-              throw new Error('迁移关联校验失败，已回滚。')
+            this.db.pragma(`user_version = ${migration.version}`)
           }
-          this.db.pragma(`user_version = ${migration.version}`)
-        })()
-      }
-      // 結構可能被舊的熱重載實例提前更新；啟動時仍核對封存標記並完成回填。
-      if (!this.market.isReady())
-        this.db.transaction(() => {
-          this.market.backfill()
-          this.market.markReady(this.now())
-          this.market.prune(this.now())
-        })()
+          // 舊版可能只更新結構；封存完成後才能收縮過期明細。
+          if (!this.market.isReady()) {
+            this.market.backfill()
+            this.market.markReady(this.now())
+            this.market.prune(this.now())
+          }
+        })
+        .immediate()
     } catch (error) {
       this.db.close()
       throw error
@@ -165,10 +204,15 @@ export class Store {
     }
   }
   getSettings(): AppSettings {
-    const { smtpPassword, ...settings } = this.getPrivateSettings()
-    return { ...settings, smtpPasswordConfigured: !!smtpPassword }
+    const privateSettings = this.getPrivateSettings()
+    const { smtpPassword, mailRevision: _revision, lastMailTest, ...settings } = privateSettings
+    return {
+      ...settings,
+      smtpPasswordConfigured: !!smtpPassword,
+      mailStatus: { configured: mailConfigured(privateSettings), lastTest: lastMailTest },
+    }
   }
-  /** 留空保留密码，明确清除才删除；频率或开关变更时持久化下次执行时间。 */
+  /** 分區更新設定。留空保留密碼，變更郵件配置會清空舊測試，採集變更重算下次執行時間。 */
   updateSettings(input: SettingsInput, now: string): AppSettings {
     return this.db.transaction(() => {
       const previous = this.getPrivateSettings()
@@ -176,6 +220,10 @@ export class Store {
       const next = { ...previous, ...fields }
       if (clearSmtpPassword) next.smtpPassword = ''
       else if (smtpPassword) next.smtpPassword = smtpPassword
+      if (mailFields.some((field) => next[field] !== previous[field])) {
+        next.mailRevision += 1
+        next.lastMailTest = null
+      }
       this.db.prepare('UPDATE app_settings SET value=? WHERE id=1').run(JSON.stringify(next))
       if (
         next.monitoringEnabled !== previous.monitoringEnabled ||
@@ -202,6 +250,17 @@ export class Store {
       return this.getSettings()
     })()
   }
+  /** 測試期間若配置已變更，丟棄先前配置的結果。 */
+  saveMailTest(revision: number, result: MailTestResult): boolean {
+    return this.db.transaction(() => {
+      const settings = this.getPrivateSettings()
+      if (settings.mailRevision !== revision) return false
+      settings.lastMailTest = result
+      this.db.prepare('UPDATE app_settings SET value=? WHERE id=1').run(JSON.stringify(settings))
+      return true
+    })()
+  }
+
   latestQuote(product: ProductCode = PRODUCT_CODE): GoldQuote | null {
     return this.market.latest(product)
   }
@@ -231,8 +290,25 @@ export class Store {
       .get(id) as RuleRow | undefined
     return row ? publicRule(row) : null
   }
-  /** 条件变更和重新启用建立新起点；修改名称保留起点；停用保留历史并取消待发送任务。 */
-  saveRule(input: RuleInput, now: string, id?: number): AlertRule {
+  /** 新規則由價種決定方向與名稱，同一產品每個方向僅能建立一條追蹤。 */
+  createPriceAlert(input: PriceAlertInput, now: string): AlertRule {
+    return this.saveRule(
+      {
+        product: input.product,
+        priceType: input.priceType,
+        condition: input.priceType === 'buy' ? 'lte' : 'gte',
+        thresholdCents: input.thresholdCents,
+        enabled: input.enabled,
+        name: `${priceTypeLabel(input.priceType, input.product)}${input.mode === 'trailing' ? '追踪' : '到价提醒'}`,
+      },
+      now,
+      undefined,
+      input.mode,
+    )
+  }
+
+  /** 儲存新規則或編輯舊規則；舊規則於變更條件或再次啟用時建立比較起點。 */
+  saveRule(input: RuleInput, now: string, id?: number, mode: AlertMode = 'legacy'): AlertRule {
     return this.db.transaction(() => {
       const old = id
         ? (this.db
@@ -240,6 +316,17 @@ export class Store {
             .get(id) as RuleRow | undefined)
         : undefined
       if (id && !old) throw new AppError('RULE_NOT_FOUND', '这条提醒已不存在。', 404)
+      if (old && old.mode !== 'legacy')
+        throw new AppError('INVALID_RULE_UPDATE', '请单独修改目标价或追踪基准。', 409)
+      if (
+        mode === 'trailing' &&
+        this.db
+          .prepare(
+            "SELECT id FROM alert_rules WHERE product=? AND price_type=? AND mode='trailing' AND deleted_at IS NULL",
+          )
+          .get(input.product, input.priceType)
+      )
+        throw new AppError('TRACKING_EXISTS', '这个方向已设有连续追踪，请编辑现有基准。', 409)
       const reset =
         !old ||
         (!old.enabled && input.enabled) ||
@@ -249,12 +336,12 @@ export class Store {
         old.thresholdCents !== (input.thresholdCents ?? null) ||
         old.minCents !== (input.minCents ?? null) ||
         old.maxCents !== (input.maxCents ?? null)
-      const latest = this.latestQuote(input.product)
-      const baseline = reset
-        ? latest
-          ? monitoredPrice(latest, input.priceType)
-          : null
-        : old!.baselinePriceCents
+      let baseline = old?.baselinePriceCents ?? null
+      if (mode === 'trailing') baseline = input.thresholdCents!
+      if (mode === 'legacy' && reset) {
+        const latest = this.latestQuote(input.product)
+        baseline = latest ? monitoredPrice(latest, input.priceType) : null
+      }
       const values = [
         input.product,
         input.name,
@@ -278,14 +365,51 @@ export class Store {
         target = Number(
           this.db
             .prepare(
-              'INSERT INTO alert_rules(product,name,price_type,condition,threshold_cents,min_cents,max_cents,enabled,baseline_price_cents,updated_at,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?)',
+              'INSERT INTO alert_rules(product,name,price_type,condition,threshold_cents,min_cents,max_cents,enabled,baseline_price_cents,updated_at,created_at,mode) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)',
             )
-            .run(...values, now).lastInsertRowid,
+            .run(...values, now, mode).lastInsertRowid,
         )
       if (!input.enabled || (old && old.product !== input.product)) this.cancelUnsent(target!)
       return this.getRule(target!)!
     })()
   }
+  /** 啟停保留追蹤基準與完成時間；重設基準、修改目標和再次啟用皆為明確操作。 */
+  updateRule(id: number, input: RuleUpdate, now: string): AlertRule {
+    return this.db.transaction(() => {
+      const rule = this.getRule(id)
+      if (!rule) throw new AppError('RULE_NOT_FOUND', '这条提醒已不存在。', 404)
+      if ('enabled' in input) {
+        if (rule.mode === 'legacy') return this.saveRule({ ...rule, ...input }, now, id)
+        this.db
+          .prepare('UPDATE alert_rules SET enabled=?,updated_at=? WHERE id=?')
+          .run(Number(input.enabled), now, id)
+        if (!input.enabled) this.cancelUnsent(id)
+      } else if ('rearm' in input) {
+        if (rule.mode !== 'once')
+          throw new AppError('INVALID_REARM', '只有一次性提醒可以再次启用。', 409)
+        if (rule.completedAt)
+          this.db
+            .prepare('UPDATE alert_rules SET enabled=1,completed_at=NULL,updated_at=? WHERE id=?')
+            .run(now, id)
+      } else {
+        if (rule.mode === 'legacy')
+          throw new AppError('INVALID_RULE_UPDATE', '请编辑原有规则的完整条件。', 409)
+        this.db
+          .prepare(
+            'UPDATE alert_rules SET threshold_cents=?,baseline_price_cents=?,updated_at=? WHERE id=?',
+          )
+          .run(
+            input.thresholdCents,
+            rule.mode === 'trailing' ? input.thresholdCents : null,
+            now,
+            id,
+          )
+      }
+      return this.getRule(id)!
+    })()
+  }
+
+  /** 取消規則確定未送出的項目；正在傳送的項目由 SMTP 結果更新。 */
   private cancelUnsent(id: number): void {
     this.db
       .prepare(
@@ -371,13 +495,25 @@ export class Store {
           `SELECT ${ruleColumns} FROM alert_rules WHERE product=? AND enabled=1 AND deleted_at IS NULL`,
         )
         .all(product) as RuleRow[]
+      let deliveryBatchId: string | undefined
+      const priorMarketDay =
+        product === ACCUMULATION_PRODUCT_CODE &&
+        prices.activeDate &&
+        prices.activeDate !== calendarDay(new Date(now))
       for (const row of rules) {
         const rule = publicRule(row)
+        if (rule.mode !== 'legacy' && priorMarketDay) continue
         const price = monitoredPrice(prices, rule.priceType)
-        if (shouldNotify(rule, row.baselinePriceCents, price)) {
+        const reference = triggerReference(rule, row.baselinePriceCents, price)
+        if (reference !== null) {
+          deliveryBatchId ??= randomUUID()
+          const condition =
+            rule.mode === 'trailing'
+              ? `${rule.priceType === 'buy' ? '低于' : '高于'}追踪基准 ${formatPrice(reference)} 元/克`
+              : ruleConditionLabel(rule)
           this.db
             .prepare(
-              'INSERT INTO alert_events(product,rule_id,quote_id,rule_name,price_type,condition_label,previous_price_cents,price_cents,collected_at,created_at,status) VALUES(?,?,?,?,?,?,?,?,?,?,?)',
+              'INSERT INTO alert_events(product,rule_id,quote_id,rule_name,price_type,condition_label,previous_price_cents,price_cents,collected_at,created_at,status,rule_mode,delivery_batch_id) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)',
             )
             .run(
               product,
@@ -385,18 +521,31 @@ export class Store {
               quoteId,
               rule.name,
               rule.priceType,
-              ruleConditionLabel(rule),
-              row.baselinePriceCents!,
+              condition,
+              reference,
               price,
               now,
               now,
               mailConfigured(settings) ? 'pending' : 'not_configured',
+              rule.mode,
+              deliveryBatchId,
             )
-          this.db.prepare('UPDATE alert_rules SET last_triggered_at=? WHERE id=?').run(now, rule.id)
+          this.db
+            .prepare(
+              'UPDATE alert_rules SET last_triggered_at=?, completed_at=?, baseline_price_cents=? WHERE id=?',
+            )
+            .run(
+              now,
+              rule.mode === 'once' ? now : null,
+              rule.mode === 'trailing' ? price : row.baselinePriceCents,
+              rule.id,
+            )
         }
-        this.db
-          .prepare('UPDATE alert_rules SET baseline_price_cents=? WHERE id=?')
-          .run(price, rule.id)
+        if (rule.mode === 'legacy') {
+          this.db
+            .prepare('UPDATE alert_rules SET baseline_price_cents=? WHERE id=?')
+            .run(price, rule.id)
+        }
       }
       const next = settings.monitoringEnabled
         ? new Date(Date.parse(now) + settings.collectionIntervalMinutes * 60000).toISOString()
@@ -661,37 +810,57 @@ export class Store {
         NotificationEvent | undefined) ?? null
     )
   }
-  /** 原子认领一条到期任务；已停用或删除的规则不会继续发送。 */
-  claimMail(now: string): NotificationEvent | null {
+  /** 原子認領同一次查價的全部到期事件；遷移前的事件沒有批次編號，個別處理。 */
+  claimMail(now: string): NotificationEvent[] {
     return this.db.transaction(() => {
-      const row = this.db
+      const candidate = this.db
         .prepare(
-          "SELECT e.id FROM alert_events e JOIN alert_rules r ON r.id=e.rule_id WHERE r.enabled=1 AND r.deleted_at IS NULL AND r.product=e.product AND (e.status='pending' OR (e.status='failed' AND e.next_attempt_at IS NOT NULL AND e.next_attempt_at<=?)) ORDER BY e.id LIMIT 1",
+          `SELECT e.id,e.delivery_batch_id AS batch FROM alert_events e JOIN alert_rules r ON r.id=e.rule_id
+         WHERE ${activeMailRule} AND ${dueMail}
+         AND NOT EXISTS (SELECT 1 FROM alert_events other WHERE other.delivery_batch_id=e.delivery_batch_id
+           AND other.status IN ('sent','sending','uncertain')) ORDER BY e.id LIMIT 1`,
         )
-        .get(now) as { id: number } | undefined
-      if (!row) return null
-      this.db
-        .prepare(
-          "UPDATE alert_events SET status='sending', attempt_count=attempt_count+1, next_attempt_at=NULL WHERE id=?",
-        )
-        .run(row.id)
-      return this.getEvent(row.id)
+        .get(now) as { id: number; batch: string | null } | undefined
+      if (!candidate) return []
+      return (
+        this.db
+          .prepare(
+            `UPDATE alert_events SET status='sending',attempt_count=attempt_count+1,next_attempt_at=NULL
+         WHERE id IN (SELECT e.id FROM alert_events e JOIN alert_rules r ON r.id=e.rule_id
+           WHERE ${activeMailRule} AND ${dueMail} AND (e.id=? OR e.delivery_batch_id=?))
+         RETURNING ${eventColumns}`,
+          )
+          .all(now, candidate.id, candidate.batch) as NotificationEvent[]
+      ).sort((first, second) => first.id - second.id)
     })()
   }
-  markMailSent(id: number, now: string): void {
+
+  /** SMTP 接受後同步更新同封郵件中實際投遞的事件。 */
+  markMailSent(ids: number[], now: string): void {
     this.db
       .prepare(
-        "UPDATE alert_events SET status='sent', sent_at=?, last_error=NULL, next_attempt_at=NULL WHERE id=? AND status='sending'",
+        "UPDATE alert_events SET status='sent',sent_at=?,last_error=NULL,next_attempt_at=NULL WHERE status='sending' AND id IN (SELECT value FROM json_each(?))",
       )
-      .run(now, id)
+      .run(now, JSON.stringify(ids))
   }
-  markMailFailure(id: number, message: string, uncertain: boolean, next: string | null): void {
+
+  /** 可確認的失敗才安排重試；若寄送中停用規則，已確認未送出的項目直接取消。 */
+  markMailFailure(ids: number[], message: string, uncertain: boolean, next: string | null): void {
     this.db
       .prepare(
-        "UPDATE alert_events SET status=?, last_error=?, next_attempt_at=? WHERE id=? AND status='sending'",
+        `UPDATE alert_events SET last_error=?,
+         status=CASE WHEN ?=1 THEN 'uncertain' WHEN id IN (
+           SELECT e.id FROM alert_events e JOIN alert_rules r ON r.id=e.rule_id WHERE ${activeMailRule}
+         ) THEN 'failed' ELSE 'cancelled' END,
+         next_attempt_at=CASE WHEN id IN (
+           SELECT e.id FROM alert_events e JOIN alert_rules r ON r.id=e.rule_id WHERE ${activeMailRule}
+         ) THEN ? ELSE NULL END
+       WHERE status='sending' AND id IN (SELECT value FROM json_each(?))`,
       )
-      .run(uncertain ? 'uncertain' : 'failed', message, next, id)
+      .run(message, Number(uncertain), uncertain ? null : next, JSON.stringify(ids))
   }
+
+  /** 重啟時將中斷的 SMTP 嘗試設成待確認，由使用者決定是否再寄。 */
   recoverInterruptedMail(): void {
     this.db
       .prepare(
@@ -699,22 +868,45 @@ export class Store {
       )
       .run()
   }
-  /** 手动补寄开启新一轮尝试；不对已发送事件提供重复发送入口。 */
+
+  /** 補寄重開同一批仍可寄送的項目；已接受或寄送中的批次不得再次入隊。 */
   retryMail(id: number): void {
-    const event = this.getEvent(id)
-    if (!event) throw new AppError('EVENT_NOT_FOUND', '这条通知记录已不存在。', 404)
-    if (!['failed', 'uncertain', 'not_configured'].includes(event.status))
-      throw new AppError('NOT_RETRYABLE', '这条通知当前无需补寄。', 409)
-    const rule = this.getRule(event.ruleId)
-    if (!rule?.enabled || rule.product !== event.product)
-      throw new AppError('RULE_DISABLED', '对应提醒已停用、删除或更换产品，无法补寄。')
-    if (!mailConfigured(this.getPrivateSettings()))
-      throw new AppError('MAIL_NOT_CONFIGURED', '请先保存完整的邮件配置。')
-    this.db
-      .prepare(
-        "UPDATE alert_events SET status='pending', attempt_count=0, last_error=NULL, next_attempt_at=NULL WHERE id=?",
+    this.db.transaction(() => {
+      const event = this.getEvent(id)
+      if (!event) throw new AppError('EVENT_NOT_FOUND', '这条通知记录已不存在。', 404)
+      const batch = event.deliveryBatchId
+      if (
+        !['failed', 'uncertain', 'not_configured'].includes(event.status) ||
+        (batch &&
+          this.db
+            .prepare(
+              "SELECT 1 FROM alert_events WHERE delivery_batch_id=? AND status IN ('sent','sending') LIMIT 1",
+            )
+            .get(batch))
       )
-      .run(id)
+        throw new AppError('NOT_RETRYABLE', '这条通知当前无需补寄。', 409)
+      const rule = this.getRule(event.ruleId)
+      if (!rule?.enabled || rule.product !== event.product)
+        throw new AppError('RULE_DISABLED', '对应提醒已停用、删除或更换产品，无法补寄。')
+      if (!mailConfigured(this.getPrivateSettings()))
+        throw new AppError('MAIL_NOT_CONFIGURED', '请先保存完整的邮件配置。')
+      this.db
+        .prepare(
+          `UPDATE alert_events SET status='cancelled',next_attempt_at=NULL WHERE id IN (
+          SELECT e.id FROM alert_events e JOIN alert_rules r ON r.id=e.rule_id
+          WHERE (e.id=? OR e.delivery_batch_id=?) AND ${retryableMail} AND NOT (${activeMailRule})
+        )`,
+        )
+        .run(id, batch)
+      this.db
+        .prepare(
+          `UPDATE alert_events SET status='pending',attempt_count=0,last_error=NULL,next_attempt_at=NULL WHERE id IN (
+          SELECT e.id FROM alert_events e JOIN alert_rules r ON r.id=e.rule_id
+          WHERE (e.id=? OR e.delivery_batch_id=?) AND ${retryableMail} AND ${activeMailRule}
+        )`,
+        )
+        .run(id, batch)
+    })()
   }
   close(): void {
     this.db.close()

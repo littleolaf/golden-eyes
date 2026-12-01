@@ -8,6 +8,8 @@ export const PRODUCTS = [
   { code: ACCUMULATION_PRODUCT_CODE, name: '积存金', tranCode: 'A00622' },
 ] as const
 export type PriceType = 'buy' | 'redeem'
+export type AlertMode = 'legacy' | 'trailing' | 'once'
+export type NewAlertMode = Exclude<AlertMode, 'legacy'>
 export type Condition = 'gte' | 'lte' | 'between'
 export type QuoteSource = 'manual' | 'scheduled'
 export type NotificationStatus =
@@ -37,11 +39,27 @@ export interface RuleInput {
   minCents?: number
   maxCents?: number
 }
+export interface PriceAlertInput {
+  product: ProductCode
+  priceType: PriceType
+  mode: NewAlertMode
+  thresholdCents: number
+  enabled: boolean
+}
+export type RuleUpdate = { enabled: boolean } | { thresholdCents: number } | { rearm: true }
 export interface AlertRule extends RuleInput {
   id: number
+  mode: AlertMode
+  referenceCents: number | null
+  completedAt: string | null
   createdAt: string
   updatedAt: string
   lastTriggeredAt: string | null
+}
+export interface MailTestResult {
+  testedAt: string
+  outcome: 'accepted' | 'failed' | 'uncertain'
+  message: string
 }
 export interface AppSettings {
   monitoringEnabled: boolean
@@ -53,8 +71,9 @@ export interface AppSettings {
   smtpPasswordConfigured: boolean
   fromAddress: string
   recipientAddress: string
+  mailStatus: { configured: boolean; lastTest: MailTestResult | null }
 }
-export type SettingsInput = Partial<Omit<AppSettings, 'smtpPasswordConfigured'>> & {
+export type SettingsInput = Partial<Omit<AppSettings, 'smtpPasswordConfigured' | 'mailStatus'>> & {
   smtpPassword?: string
   clearSmtpPassword?: boolean
 }
@@ -83,6 +102,8 @@ export interface NotificationEvent {
   product: ProductCode
   id: number
   ruleId: number
+  ruleMode: AlertMode
+  deliveryBatchId: string | null
   quoteId: number | null
   ruleName: string
   priceType: PriceType

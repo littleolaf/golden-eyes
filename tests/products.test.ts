@@ -1,4 +1,4 @@
-/** 檔案功能：驗證雙產品隔離、失敗互不影響與舊庫增量遷移至第五版；僅用臨時資料庫、固定時鐘及注入報價，保留提醒和設定。 */
+/** 檔案功能：驗證雙產品隔離、失敗互不影響與舊庫增量遷移至第六版；僅用臨時資料庫、固定時鐘及注入報價，保留提醒和設定。 */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -92,8 +92,8 @@ describe('两种黄金产品', () => {
       previousPriceCents: 89047,
       priceCents: 89040,
     })
-    expect(alertMessage(event).subject).toContain('积存金')
-    expect(alertMessage(event).text).toContain('黄金产品：积存金')
+    expect(alertMessage([event]).subject).toContain('积存金')
+    expect(alertMessage([event]).text).toContain('黄金产品：积存金')
     expect(service.overview(PRODUCT_CODE).quote?.buyPriceCents).toBe(89900)
     expect(service.overview(ACCUMULATION_PRODUCT_CODE).quote?.buyPriceCents).toBe(89040)
     expect(service.store.listRules(PRODUCT_CODE)).toHaveLength(1)
@@ -172,7 +172,7 @@ describe('两种黄金产品', () => {
     expect(service.store.getMonitor(PRODUCT_CODE).nextRunAt).toBe('2026-10-08T10:08:06.000Z')
     expect(service.store.latestQuote(ACCUMULATION_PRODUCT_CODE)).toBeNull()
     const upgraded = new Database(join(directory, 'products.sqlite3'), { readonly: true })
-    expect(upgraded.pragma('user_version', { simple: true })).toBe(5)
+    expect(upgraded.pragma('user_version', { simple: true })).toBe(6)
     expect(
       upgraded
         .prepare("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'")

@@ -1,8 +1,14 @@
-/** 檔案功能：協調採集鎖、日歸檔保留策略、調度與郵件隊列；注入時鐘、採集及郵件供離線測試。輸出正式報價與狀態，API 不提供模擬價格入口；跨日維護不依賴監控啟用。 */
+/** 檔案功能：協調雙產品查價、背景排程與 SMTP；採集使用執行鎖，交易外按查價批次寄送，測試結果綁定郵件配置版本。 */
 import { resolve } from 'node:path'
 import { Store, mailConfigured } from '../database/store'
 import { createIcbcCollector } from './gold-collector'
-import { alertMessage, SmtpMailer, testMessage, type MailService } from './mailer'
+import {
+  alertMessage,
+  classifyMailError,
+  SmtpMailer,
+  testMessage,
+  type MailService,
+} from './mailer'
 import { AppError, MailError } from './errors'
 import {
   PRODUCT_CODE,
@@ -147,11 +153,13 @@ export class Application {
       for (let index = 0; index < 10 && !this.closing; index++) {
         const settings = this.store.getPrivateSettings()
         if (!mailConfigured(settings)) break
-        const event = this.store.claimMail(this.timestamp())
-        if (!event) break
+        const events = this.store.claimMail(this.timestamp())
+        const first = events[0]
+        if (!first) break
+        const ids = events.map((event) => event.id)
         try {
-          await this.mailer.send(settings, alertMessage(event))
-          this.store.markMailSent(event.id, this.timestamp())
+          await this.mailer.send(settings, alertMessage(events))
+          this.store.markMailSent(ids, this.timestamp())
         } catch (error) {
           const failure =
             error instanceof MailError
@@ -159,10 +167,10 @@ export class Application {
               : new MailError('邮件发送结果无法确认，请检查收件箱后再决定是否补寄。', false, true)
           const pause =
             failure.retryable && !failure.uncertain
-              ? MAIL_RETRY_DELAYS[event.attemptCount - 1]
+              ? MAIL_RETRY_DELAYS[first.attemptCount - 1]
               : undefined
           this.store.markMailFailure(
-            event.id,
+            ids,
             failure.message,
             failure.uncertain,
             pause !== undefined ? new Date(this.now().getTime() + pause).toISOString() : null,
@@ -215,9 +223,10 @@ export class Application {
     this.ensureStorageIdle()
     return this.store.compactStorage()
   }
-  /** 测试邮件仅确认服务器接受；一分钟冷却防止连续点击重复发送。 */
+  /** 測試已儲存的配置。一分鐘冷卻防止連續寄送；結果只屬於本次讀取的配置版本。 */
   async sendTestEmail(): Promise<void> {
-    if (!mailConfigured(this.store.getPrivateSettings()))
+    const settings = this.store.getPrivateSettings()
+    if (!mailConfigured(settings))
       throw new AppError('MAIL_NOT_CONFIGURED', '请先保存完整的邮件配置。')
     if (this.testingEmail)
       throw new AppError('MAIL_BUSY', '正在发送测试邮件，请稍后查看收件箱。', 409)
@@ -225,11 +234,25 @@ export class Application {
       throw new AppError('MAIL_COOLDOWN', '一分钟内已发送过测试邮件，请稍后再试。', 429)
     this.lastTestEmailAt = this.now().getTime()
     this.testingEmail = true
-    this.testEmailTask = Promise.resolve().then(() =>
-      this.mailer.send(this.store.getPrivateSettings(), testMessage()),
-    )
+    this.testEmailTask = Promise.resolve().then(() => this.mailer.send(settings, testMessage()))
     try {
-      await this.testEmailTask
+      try {
+        await this.testEmailTask
+      } catch (error) {
+        const failure = classifyMailError(error)
+        this.store.saveMailTest(settings.mailRevision, {
+          testedAt: this.timestamp(),
+          outcome: failure.uncertain ? 'uncertain' : 'failed',
+          message: failure.message,
+        })
+        throw new AppError('MAIL_TEST_FAILED', failure.message)
+      }
+      const saved = this.store.saveMailTest(settings.mailRevision, {
+        testedAt: this.timestamp(),
+        outcome: 'accepted',
+        message: '测试邮件已交给邮件服务器，请检查收件箱和垃圾邮件。',
+      })
+      if (!saved) throw new AppError('MAIL_TEST_STALE', '测试期间邮件配置已修改，请重新测试。', 409)
     } finally {
       this.testingEmail = false
       this.testEmailTask = undefined

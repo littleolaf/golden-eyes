@@ -1,5 +1,6 @@
-/** 文件功能：统一中文价格、日期、提醒条件和邮件状态；只在显示时把整数分转换成元。 */
+/** 檔案功能：將整數分轉為中文報價，統一產品、價種、條件與郵件狀態；供介面及郵件使用。 */
 import {
+  ACCUMULATION_PRODUCT_CODE,
   PRODUCTS,
   type ProductCode,
   type NotificationStatus,
@@ -42,7 +43,11 @@ export function parsePriceInput(value: string): number | null {
   const cents = Number(whole) * 100 + Number(fraction.padEnd(2, '0'))
   return Number.isSafeInteger(cents) && cents > 0 ? cents : null
 }
-export const priceTypeLabel = (type: PriceType) => (type === 'buy' ? '买入价' : '赎回价')
+/** 依產品標示買入類價格，供介面及通知共用。 */
+export function priceTypeLabel(type: PriceType, product?: ProductCode): string {
+  if (type === 'redeem') return '赎回价'
+  return product === ACCUMULATION_PRODUCT_CODE ? '主动积存价' : '买入价'
+}
 export const notificationLabels: Record<NotificationStatus, string> = {
   pending: '等待发送',
   sending: '正在发送',

@@ -1,4 +1,4 @@
-/** 檔案功能：SQLite 增量結構遷移；第四版分離最新快照、每日首價與 OHLC、提醒外鍵可留空；第五版加入回填完成防護。輸入為既有版本，輸出為新結構；Store 先備份再於同一交易回填、核對及收縮。 */
+/** 檔案功能：SQLite 增量遷移。Store 備份並執行 SQL；第六版保留原提醒和寄送狀態，加入提醒模式、達標時間及寄送批次。 */
 export const migrations = [
   {
     version: 1,
@@ -105,5 +105,38 @@ CREATE INDEX events_product ON alert_events(product, id);
   {
     version: 5,
     sql: `CREATE TABLE IF NOT EXISTS market_archive_state(id INTEGER PRIMARY KEY CHECK(id=1), completed_at TEXT NOT NULL);`,
+  },
+  {
+    version: 6,
+    sql: `
+ALTER TABLE alert_rules ADD COLUMN mode TEXT NOT NULL DEFAULT 'legacy' CHECK(mode IN ('legacy','trailing','once'));
+ALTER TABLE alert_rules ADD COLUMN completed_at TEXT;
+CREATE UNIQUE INDEX rules_trailing_direction ON alert_rules(product, price_type) WHERE mode='trailing' AND deleted_at IS NULL;
+CREATE TABLE alert_events_v6 (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, rule_id INTEGER NOT NULL REFERENCES alert_rules(id),
+  quote_id INTEGER REFERENCES gold_quotes(id) ON DELETE SET NULL, rule_name TEXT NOT NULL,
+  price_type TEXT NOT NULL, condition_label TEXT NOT NULL,
+  previous_price_cents INTEGER NOT NULL, price_cents INTEGER NOT NULL,
+  collected_at TEXT NOT NULL, created_at TEXT NOT NULL, status TEXT NOT NULL,
+  attempt_count INTEGER NOT NULL DEFAULT 0, last_error TEXT, next_attempt_at TEXT, sent_at TEXT,
+  product TEXT NOT NULL CHECK(product IN ('080020000501','080020000521')),
+  rule_mode TEXT NOT NULL DEFAULT 'legacy' CHECK(rule_mode IN ('legacy','trailing','once')),
+  delivery_batch_id TEXT
+);
+INSERT INTO alert_events_v6(id,rule_id,quote_id,rule_name,price_type,condition_label,previous_price_cents,
+  price_cents,collected_at,created_at,status,attempt_count,last_error,next_attempt_at,sent_at,product)
+  SELECT id,rule_id,quote_id,rule_name,price_type,condition_label,previous_price_cents,
+  price_cents,collected_at,created_at,status,attempt_count,last_error,next_attempt_at,sent_at,product FROM alert_events;
+INSERT INTO sqlite_sequence(name, seq) SELECT 'alert_events_v6', seq FROM sqlite_sequence
+  WHERE name='alert_events' AND NOT EXISTS (SELECT 1 FROM sqlite_sequence WHERE name='alert_events_v6');
+UPDATE sqlite_sequence SET seq=max(seq,coalesce((SELECT seq FROM sqlite_sequence WHERE name='alert_events'),seq))
+  WHERE name='alert_events_v6';
+DROP TABLE alert_events;
+ALTER TABLE alert_events_v6 RENAME TO alert_events;
+CREATE INDEX events_queue ON alert_events(status, next_attempt_at);
+CREATE INDEX events_product ON alert_events(product, id);
+CREATE INDEX events_delivery_batch ON alert_events(delivery_batch_id) WHERE delivery_batch_id IS NOT NULL;
+CREATE UNIQUE INDEX events_legacy_quote ON alert_events(rule_id, quote_id) WHERE rule_mode='legacy';
+`,
   },
 ]

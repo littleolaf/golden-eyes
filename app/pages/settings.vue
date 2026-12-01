@@ -1,15 +1,18 @@
-<!-- 文件功能：保存采集与邮件设置，展示独立的数据管理；密码不回填，失败保留表单，清理与设置保存分开。 -->
+<!-- 檔案功能：依序呈現採集、SMTP 與資料管理。採集和郵件各自保存，資料清理由 StorageManager 預覽確認。 -->
 <script setup lang="ts">
-import { mdiContentSaveOutline, mdiEmailOutline } from '@mdi/js'
-import type { AppSettings, Overview, SettingsInput } from '../../shared/types'
+import { mdiClose } from '@mdi/js'
+import { formatTime, productName } from '../../shared/format'
 import { settingsSchema } from '../../shared/schemas'
+import type { AppSettings, MonitorState, Overview } from '../../shared/types'
+
 useHead({ title: '系统设置 · 黄金眼' })
-const settings = await useFetch<AppSettings>('/api/settings')
-const overview = await useFetch<Overview>('/api/overview')
+const [settings, overview] = await Promise.all([
+  useFetch<AppSettings>('/api/settings', { key: 'management-settings' }),
+  useFetch<Overview>('/api/overview', { key: 'management-overview' }),
+])
 const { notify } = useFeedback()
-const form = reactive({
-  monitoringEnabled: true,
-  collectionIntervalMinutes: '1',
+const monitoring = reactive({ enabled: true, interval: '' })
+const mail = reactive({
   smtpHost: '',
   smtpPort: '465',
   smtpSecurity: 'tls' as 'tls' | 'starttls',
@@ -19,239 +22,405 @@ const form = reactive({
   fromAddress: '',
   recipientAddress: '',
 })
-const savedForm = ref('')
-const initialized = ref(false)
-const saving = ref(false)
+const mailOpen = ref(false)
+const savingMonitor = ref(false)
+const savingMail = ref(false)
 const testing = ref(false)
-const formError = ref('')
-const fieldErrors = ref<Record<string, string>>({})
-const encryptedItems = [
+const monitorError = ref('')
+const mailError = ref('')
+const testError = ref('')
+const testFields = computed(() => settings.data.value?.mailStatus)
+const mailHeading = computed(() => {
+  const status = testFields.value
+  if (!status) return '正在读取配置'
+  if (!status.configured) return '未配置'
+  if (!status.lastTest) return '待测试'
+  return {
+    accepted: '邮件服务器已接收',
+    failed: '测试失败',
+    uncertain: '测试结果待确认',
+  }[status.lastTest.outcome]
+})
+const monitorDirty = computed(() => {
+  const saved = settings.data.value
+  return (
+    !!saved &&
+    (monitoring.enabled !== saved.monitoringEnabled ||
+      monitoring.interval !== String(saved.collectionIntervalMinutes))
+  )
+})
+const serviceAvailable = computed(() => overview.data.value?.monitor.automaticCollectionAvailable)
+const encryption = [
   { title: '直接加密连接', value: 'tls' },
   { title: '连接后升级加密', value: 'starttls' },
 ]
-function loadForm(value: AppSettings) {
-  Object.assign(form, {
-    monitoringEnabled: value.monitoringEnabled,
-    collectionIntervalMinutes: String(value.collectionIntervalMinutes),
-    smtpHost: value.smtpHost,
-    smtpPort: String(value.smtpPort),
-    smtpSecurity: value.smtpSecurity,
-    smtpUser: value.smtpUser,
-    smtpPassword: '',
-    clearSmtpPassword: false,
-    fromAddress: value.fromAddress,
-    recipientAddress: value.recipientAddress,
-  })
-  initialized.value = true
-  savedForm.value = JSON.stringify(form)
-}
+let mailTrigger: HTMLElement | null = null
+let monitorInitialized = false
+
+/** 只在第一次讀到設定時填入採集草稿，郵件與狀態輪詢不覆蓋輸入。 */
 watch(
   settings.data,
   (value) => {
-    if (value && !initialized.value) loadForm(value)
+    if (value && !monitorInitialized) {
+      monitorInitialized = true
+      monitoring.enabled = value.monitoringEnabled
+      monitoring.interval = String(value.collectionIntervalMinutes)
+    }
   },
   { immediate: true },
 )
-const dirty = computed(() => savedForm.value !== JSON.stringify(form))
 useVisiblePolling(() => overview.refresh())
-/** 调整加密方式时只建议常用端口，用户自行填写的其他端口保持原样。 */
-watch(
-  () => form.smtpSecurity,
-  (value) => {
-    if (form.smtpPort === '465' || form.smtpPort === '587')
-      form.smtpPort = value === 'tls' ? '465' : '587'
-  },
-)
-async function saveSettings() {
-  formError.value = ''
-  fieldErrors.value = {}
-  const input: SettingsInput = {
-    ...form,
-    collectionIntervalMinutes: Number(form.collectionIntervalMinutes),
-    smtpPort: Number(form.smtpPort),
-  }
-  const checked = settingsSchema.safeParse(input)
+
+/** 用短標籤表示個別產品狀態；錯誤詳細內容顯示在該產品的時間下方。 */
+function monitorLabel(state: MonitorState) {
+  if (!state.automaticCollectionAvailable) return '未启用'
+  if (state.isCollecting) return '查价中'
+  if (!state.active) return '已暂停'
+  return state.lastError ? '上次失败' : '运行中'
+}
+
+/** 部分更新採集欄位，回應不會覆蓋尚未提交的郵件編輯。 */
+async function saveMonitor() {
+  monitorError.value = ''
+  const checked = settingsSchema.safeParse({
+    monitoringEnabled: monitoring.enabled,
+    collectionIntervalMinutes: Number(monitoring.interval),
+  })
   if (!checked.success) {
-    for (const issue of checked.error.issues)
-      fieldErrors.value[String(issue.path[0])] = /[\u4e00-\u9fff]/.test(issue.message)
-        ? issue.message
-        : '请填写有效内容。'
-    formError.value = '请检查标出的内容。'
+    monitorError.value = checked.error.issues[0]?.message ?? '请输入有效的查价间隔。'
     return
   }
-  saving.value = true
+  savingMonitor.value = true
   try {
-    const value = await $fetch<AppSettings>('/api/settings', {
+    const result = await $fetch<AppSettings>('/api/settings', {
       method: 'PATCH',
       body: checked.data,
     })
-    settings.data.value = value
-    loadForm(value)
+    settings.data.value = result
+    monitoring.interval = String(result.collectionIntervalMinutes)
     await overview.refresh()
-    notify('设置已保存并生效。')
+    notify('查价设置已保存。')
   } catch (error) {
-    formError.value = errorMessage(error)
+    monitorError.value = errorMessage(error)
   } finally {
-    saving.value = false
+    savingMonitor.value = false
   }
 }
-async function sendTestEmail() {
+
+/** 從已儲存的郵件欄位開始編輯，不讀取密碼。 */
+function editMail() {
+  const saved = settings.data.value
+  if (!saved) return
+  mailTrigger = document.activeElement instanceof HTMLElement ? document.activeElement : null
+  Object.assign(mail, {
+    smtpHost: saved.smtpHost,
+    smtpPort: String(saved.smtpPort),
+    smtpSecurity: saved.smtpSecurity,
+    smtpUser: saved.smtpUser,
+    smtpPassword: '',
+    clearSmtpPassword: false,
+    fromAddress: saved.fromAddress,
+    recipientAddress: saved.recipientAddress,
+  })
+  mailError.value = ''
+  mailOpen.value = true
+}
+
+/** 只有使用者切換加密方式時，才依原本的預設埠切換草稿值。 */
+function changeEncryption(value: 'tls' | 'starttls') {
+  mail.smtpSecurity = value
+  if (mail.smtpPort === '465' || mail.smtpPort === '587')
+    mail.smtpPort = value === 'tls' ? '465' : '587'
+}
+
+function restoreMailFocus() {
+  mailTrigger?.focus()
+  mailTrigger = null
+}
+
+/** 校驗並獨立更新 SMTP 欄位；提交成功後清除本地密碼草稿。 */
+async function saveMail() {
+  mailError.value = ''
+  const checked = settingsSchema.safeParse({ ...mail, smtpPort: Number(mail.smtpPort) })
+  if (!checked.success) {
+    mailError.value = checked.error.issues[0]?.message ?? '请检查邮件配置。'
+    return
+  }
+  savingMail.value = true
+  try {
+    settings.data.value = await $fetch<AppSettings>('/api/settings', {
+      method: 'PATCH',
+      body: checked.data,
+    })
+    mail.smtpPassword = ''
+    testError.value = ''
+    mailOpen.value = false
+    notify('邮件配置已保存。')
+  } catch (error) {
+    mailError.value = errorMessage(error)
+  } finally {
+    savingMail.value = false
+  }
+}
+
+/** 測試端點只使用已儲存的配置，完成後同步該版本的測試結果。 */
+async function sendTestMail() {
+  testError.value = ''
   testing.value = true
   try {
     const result = await $fetch<{ message: string }>('/api/mail/test', { method: 'POST', body: {} })
     notify(result.message)
   } catch (error) {
-    notify(errorMessage(error), true)
+    testError.value = errorMessage(error)
   } finally {
-    testing.value = false
+    try {
+      await settings.refresh()
+    } finally {
+      testing.value = false
+    }
   }
 }
 </script>
+
 <template>
   <div class="page-stack">
-    <PageHeading title="系统设置" description="调整查价节奏，管理邮件通知和历史数据。" />
+    <PageHeading title="系统设置" />
+
     <v-alert v-if="settings.error.value" type="error" variant="tonal">
-      设置暂时无法读取，请重试后再保存。
-      <v-btn variant="text" @click="settings.refresh()">重新读取</v-btn>
+      无法读取设置。
+      <button type="button" class="manage-text-button" @click="settings.refresh()">重新读取</button>
     </v-alert>
-    <p v-if="!initialized" class="muted" role="status">正在读取设置…</p>
-    <form v-else class="page-stack" @submit.prevent="saveSettings">
-      <section class="panel form-section">
-        <div class="section-heading">
+
+    <section id="collection" class="panel settings-collection">
+      <h2>自动查价</h2>
+      <div
+        v-for="item in overview.data.value?.products ?? []"
+        :key="item.product"
+        class="manage-monitor-item"
+      >
+        <div class="manage-monitor-title">
+          <strong>{{ productName(item.product) }}</strong>
+          <span class="manage-state" :data-active="item.monitor.active && !item.monitor.lastError">
+            {{ monitorLabel(item.monitor) }}
+          </span>
+        </div>
+        <dl class="manage-monitor-times small">
           <div>
-            <h2>自动查价</h2>
-            <p>积存金保存每次采集；如意金积存只保存买入价或赎回价变化的报价。</p>
+            <dt>最近成功</dt>
+            <dd class="number">{{ formatTime(item.monitor.lastSuccessAt, true) }}</dd>
           </div>
-        </div>
-        <div class="form-grid">
-          <v-text-field
-            v-model="form.collectionIntervalMinutes"
-            label="查价间隔"
-            suffix="分钟"
-            inputmode="numeric"
-            :error-messages="fieldErrors.collectionIntervalMinutes"
-            hint="默认一分钟，适用于两种产品。"
-            persistent-hint
-          />
-          <v-switch
-            v-model="form.monitoringEnabled"
-            label="启用自动监控"
-            color="primary"
-            :error-messages="fieldErrors.monitoringEnabled"
-          />
-        </div>
-        <v-alert
-          v-if="overview.data.value && !overview.data.value.monitor.automaticCollectionAvailable"
-          type="info"
-          variant="tonal"
-          class="mt-4"
-        >
-          后台采集已在启动配置中关闭。开启启动配置并重启服务后，监控开关才会生效；立即查价仍可使用。
-        </v-alert>
-        <p class="small muted mt-4">
-          修改频率或重新启用后重新计算下次查价时间，服务重启会恢复已保存的调度状态。
+          <div>
+            <dt>下次查价</dt>
+            <dd class="number">{{ formatTime(item.monitor.nextRunAt, true) }}</dd>
+          </div>
+        </dl>
+        <p v-if="item.monitor.lastError" class="small manage-form-error manage-monitor-help">
+          {{ item.monitor.lastError }}
         </p>
-      </section>
-      <section class="panel form-section">
-        <div class="section-heading">
-          <div>
-            <h2>邮件服务器</h2>
-            <p>连接资料保存后立即生效，测试邮件使用已保存的配置。</p>
-          </div>
-        </div>
-        <div class="form-grid">
-          <v-text-field
-            v-model="form.smtpHost"
-            label="邮件服务器地址"
-            placeholder="填写服务器域名或地址"
-            autocomplete="off"
-            :error-messages="fieldErrors.smtpHost"
-          />
-          <v-text-field
-            v-model="form.smtpPort"
-            label="端口"
-            inputmode="numeric"
-            :error-messages="fieldErrors.smtpPort"
-          />
-          <v-select
-            v-model="form.smtpSecurity"
-            label="加密方式"
-            :items="encryptedItems"
-            :error-messages="fieldErrors.smtpSecurity"
-          />
-          <v-text-field
-            v-model="form.smtpUser"
-            label="邮件账号"
-            autocomplete="off"
-            :error-messages="fieldErrors.smtpUser"
-          />
-          <v-text-field
-            v-model="form.smtpPassword"
-            type="password"
-            label="邮件密码或授权码"
-            autocomplete="new-password"
-            :disabled="form.clearSmtpPassword"
-            :error-messages="fieldErrors.smtpPassword"
-            :hint="
-              settings.data.value?.smtpPasswordConfigured
-                ? '已保存密码。留空保存会保留原密码。'
-                : '尚未保存密码。请填写邮件密码或授权码。'
-            "
-            persistent-hint
-          />
-          <v-checkbox
-            v-model="form.clearSmtpPassword"
-            label="清除已保存的密码"
+      </div>
+      <p v-if="overview.error.value" class="small manage-form-error">
+        无法读取查价状态。
+        <button type="button" class="manage-text-button" @click="overview.refresh()">
+          重新读取
+        </button>
+      </p>
+      <form v-if="settings.data.value" class="manage-monitor-form" @submit.prevent="saveMonitor">
+        <v-text-field
+          v-model="monitoring.interval"
+          label="查价间隔"
+          suffix="分钟"
+          inputmode="numeric"
+          hide-details="auto"
+        />
+        <button
+          role="switch"
+          class="manage-switch manage-labelled-switch"
+          type="button"
+          :aria-checked="monitoring.enabled"
+          :disabled="serviceAvailable === false || savingMonitor"
+          @click="monitoring.enabled = !monitoring.enabled"
+        >
+          <span />
+          启用自动查价
+        </button>
+        <p
+          v-if="serviceAvailable === false || !monitoring.enabled"
+          class="small muted manage-monitor-help"
+        >
+          {{
+            serviceAvailable === false
+              ? '服务端采集已关闭，手动查价仍可使用。'
+              : '手动查价仍会检查提醒条件。'
+          }}
+        </p>
+        <p v-if="monitorError" class="small manage-form-error manage-monitor-help" role="alert">
+          {{ monitorError }}
+        </p>
+        <div class="manage-footer manage-monitor-save">
+          <v-btn
+            type="submit"
             color="primary"
-            :disabled="!settings.data.value?.smtpPasswordConfigured"
-            @update:model-value="
-              (value) => {
-                if (value) form.smtpPassword = ''
-              }
-            "
-          />
+            rounded="pill"
+            :loading="savingMonitor"
+            :disabled="!monitorDirty"
+          >
+            保存查价设置
+          </v-btn>
+        </div>
+      </form>
+    </section>
+
+    <section id="mail" class="panel settings-mail">
+      <h2>邮件通知</h2>
+      <div class="manage-mail-status">
+        <span class="manage-state" :data-active="testFields?.lastTest?.outcome === 'accepted'">
+          {{ mailHeading }}
+        </span>
+        <p v-if="testFields?.lastTest" class="small muted">
+          上次测试 {{ formatTime(testFields.lastTest.testedAt) }}
+        </p>
+        <p
+          v-if="testFields?.lastTest && testFields.lastTest.outcome !== 'accepted'"
+          class="small muted"
+        >
+          {{ testFields.lastTest.message }}
+        </p>
+      </div>
+      <dl v-if="settings.data.value?.recipientAddress" class="manage-mail-recipient">
+        <dt class="small muted">收件邮箱</dt>
+        <dd>{{ settings.data.value.recipientAddress }}</dd>
+      </dl>
+      <p
+        v-if="testError && testError !== testFields?.lastTest?.message"
+        class="small manage-form-error"
+        role="alert"
+      >
+        {{ testError }}
+      </p>
+      <div class="manage-footer">
+        <button
+          class="manage-button"
+          type="button"
+          :disabled="!settings.data.value || savingMail"
+          @click="editMail"
+        >
+          {{ testFields?.configured ? '编辑配置' : '配置邮件' }}
+        </button>
+        <v-btn
+          variant="outlined"
+          rounded="pill"
+          :disabled="!testFields?.configured || savingMail"
+          :loading="testing"
+          @click="sendTestMail"
+        >
+          发送测试邮件
+        </v-btn>
+      </div>
+    </section>
+    <StorageManager />
+
+    <v-dialog
+      v-model="mailOpen"
+      content-class="manage-editor-position"
+      :persistent="savingMail"
+      aria-labelledby="mail-editor-title"
+      @after-leave="restoreMailFocus"
+    >
+      <v-card class="manage-editor-panel" elevation="0">
+        <header class="manage-editor-heading">
+          <div>
+            <h2 id="mail-editor-title">编辑邮件配置</h2>
+          </div>
+          <button
+            type="button"
+            class="manage-icon-button"
+            aria-label="关闭邮件配置"
+            :disabled="savingMail"
+            @click="mailOpen = false"
+          >
+            <AppIcon :path="mdiClose" :size="20" />
+          </button>
+        </header>
+        <form class="manage-editor-form" @submit.prevent="saveMail">
           <v-text-field
-            v-model="form.fromAddress"
-            label="寄件邮箱"
-            type="email"
-            autocomplete="email"
-            :error-messages="fieldErrors.fromAddress"
-          />
-          <v-text-field
-            v-model="form.recipientAddress"
+            v-model="mail.recipientAddress"
             label="收件邮箱"
             type="email"
             autocomplete="email"
-            :error-messages="fieldErrors.recipientAddress"
+            hide-details="auto"
+            autofocus
           />
-        </div>
-        <p class="small muted mt-2">
-          未配置邮件时保留提醒记录，之后不会自动补寄旧记录。若邮件发送结果待确认，请检查收件箱后再手动补寄。
-        </p>
-        <div class="inline-actions mt-6">
-          <v-btn
-            variant="outlined"
-            :loading="testing"
-            :disabled="
-              dirty || saving || !form.smtpHost || !form.fromAddress || !form.recipientAddress
+          <v-text-field
+            v-model="mail.fromAddress"
+            label="寄件邮箱"
+            type="email"
+            autocomplete="email"
+            hide-details="auto"
+          />
+          <v-text-field
+            v-model="mail.smtpHost"
+            label="邮件服务器地址"
+            autocomplete="off"
+            hide-details="auto"
+          />
+          <div class="manage-field-grid">
+            <v-select
+              :model-value="mail.smtpSecurity"
+              :items="encryption"
+              label="加密方式"
+              hide-details="auto"
+              @update:model-value="changeEncryption"
+            />
+            <v-text-field
+              v-model="mail.smtpPort"
+              label="端口"
+              inputmode="numeric"
+              hide-details="auto"
+            />
+          </div>
+          <v-text-field
+            v-model="mail.smtpUser"
+            label="邮件账号"
+            autocomplete="off"
+            hide-details="auto"
+          />
+          <v-text-field
+            v-model="mail.smtpPassword"
+            label="密码或授权码"
+            type="password"
+            autocomplete="new-password"
+            :disabled="mail.clearSmtpPassword"
+            :hint="
+              settings.data.value?.smtpPasswordConfigured ? '留空会保留已保存的密码。' : undefined
             "
-            @click="sendTestEmail"
-          >
-            <AppIcon :path="mdiEmailOutline" class="mr-2" />
-            发送测试邮件
-          </v-btn>
-          <span v-if="dirty" class="small muted">请先保存修改，再测试邮件。</span>
-        </div>
-      </section>
-      <v-alert v-if="formError" type="error" variant="tonal" role="alert">{{ formError }}</v-alert>
-      <div class="form-footer">
-        <span v-if="dirty" class="muted small">有尚未保存的修改</span>
-        <v-btn type="submit" color="primary" :loading="saving" :disabled="testing || !dirty">
-          <AppIcon :path="mdiContentSaveOutline" class="mr-2" />
-          保存设置
-        </v-btn>
-      </div>
-    </form>
-    <StorageManager />
+            persistent-hint
+            hide-details="auto"
+          />
+          <v-checkbox
+            v-if="settings.data.value?.smtpPasswordConfigured"
+            v-model="mail.clearSmtpPassword"
+            label="清除已保存的密码"
+            hide-details
+            @update:model-value="$event && (mail.smtpPassword = '')"
+          />
+          <v-alert v-if="mailError" type="error" variant="tonal" role="alert">
+            {{ mailError }}
+          </v-alert>
+          <footer class="manage-editor-actions">
+            <button
+              type="button"
+              class="manage-text-button"
+              :disabled="savingMail"
+              @click="mailOpen = false"
+            >
+              取消
+            </button>
+            <v-btn type="submit" color="primary" rounded="pill" :loading="savingMail">
+              保存邮件配置
+            </v-btn>
+          </footer>
+        </form>
+      </v-card>
+    </v-dialog>
   </div>
 </template>
