@@ -158,7 +158,7 @@ export class Application {
         if (!first) break
         const ids = events.map((event) => event.id)
         try {
-          await this.mailer.send(settings, alertMessage(events))
+          await this.mailer.send(settings, alertMessage(first))
           this.store.markMailSent(ids, this.timestamp())
         } catch (error) {
           const failure =
@@ -250,7 +250,7 @@ export class Application {
       const saved = this.store.saveMailTest(settings.mailRevision, {
         testedAt: this.timestamp(),
         outcome: 'accepted',
-        message: '测试邮件已交给邮件服务器，请检查收件箱和垃圾邮件。',
+        message: '测试邮件已交给邮件服务器，请在收件邮箱中确认。',
       })
       if (!saved) throw new AppError('MAIL_TEST_STALE', '测试期间邮件配置已修改，请重新测试。', 409)
     } finally {

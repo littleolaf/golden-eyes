@@ -383,7 +383,7 @@ describe('提醒、清理和迁移', () => {
       expect(upgraded.getEvent(1)).toMatchObject({ quoteId: null, status: 'not_configured' })
       expect(upgraded.getSettings().collectionIntervalMinutes).toBe(7)
       const check = new Database(path, { readonly: true })
-      expect(check.pragma('user_version', { simple: true })).toBe(6)
+      expect(check.pragma('user_version', { simple: true })).toBe(7)
       expect(check.pragma('foreign_key_check')).toEqual([])
       check.close()
     } finally {

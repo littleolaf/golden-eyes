@@ -61,7 +61,7 @@ type StoredMonitor = {
 const ruleColumns =
   'id, product, name, price_type AS priceType, condition, enabled, threshold_cents AS thresholdCents, min_cents AS minCents, max_cents AS maxCents, baseline_price_cents AS baselinePriceCents, created_at AS createdAt, updated_at AS updatedAt, last_triggered_at AS lastTriggeredAt, mode, completed_at AS completedAt'
 const eventColumns =
-  'id, product, rule_id AS ruleId, quote_id AS quoteId, rule_name AS ruleName, price_type AS priceType, condition_label AS conditionLabel, previous_price_cents AS previousPriceCents, price_cents AS priceCents, collected_at AS collectedAt, created_at AS createdAt, status, attempt_count AS attemptCount, last_error AS lastError, next_attempt_at AS nextAttemptAt, sent_at AS sentAt, rule_mode AS ruleMode, delivery_batch_id AS deliveryBatchId'
+  'id, product, rule_id AS ruleId, quote_id AS quoteId, rule_name AS ruleName, price_type AS priceType, condition_label AS conditionLabel, previous_price_cents AS previousPriceCents, price_cents AS priceCents, counterpart_price_cents AS counterpartPriceCents, collected_at AS collectedAt, created_at AS createdAt, status, attempt_count AS attemptCount, last_error AS lastError, next_attempt_at AS nextAttemptAt, sent_at AS sentAt, rule_mode AS ruleMode, delivery_batch_id AS deliveryBatchId'
 const defaults: PrivateSettings = {
   monitoringEnabled: true,
   collectionIntervalMinutes: 1,
@@ -513,7 +513,7 @@ export class Store {
               : ruleConditionLabel(rule)
           this.db
             .prepare(
-              'INSERT INTO alert_events(product,rule_id,quote_id,rule_name,price_type,condition_label,previous_price_cents,price_cents,collected_at,created_at,status,rule_mode,delivery_batch_id) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)',
+              'INSERT INTO alert_events(product,rule_id,quote_id,rule_name,price_type,condition_label,previous_price_cents,price_cents,counterpart_price_cents,collected_at,created_at,status,rule_mode,delivery_batch_id) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
             )
             .run(
               product,
@@ -524,6 +524,7 @@ export class Store {
               condition,
               reference,
               price,
+              rule.priceType === 'buy' ? prices.redeemPriceCents : prices.buyPriceCents,
               now,
               now,
               mailConfigured(settings) ? 'pending' : 'not_configured',

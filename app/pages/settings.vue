@@ -1,8 +1,8 @@
-<!-- 檔案功能：依序呈現採集、SMTP 與資料管理。採集和郵件各自保存，資料清理由 StorageManager 預覽確認。 -->
+<!-- 檔案功能：依序呈現採集、SMTP 與資料管理。郵件支援多個收件地址，採集和郵件各自保存，資料清理由 StorageManager 預覽確認。 -->
 <script setup lang="ts">
 import { mdiClose } from '@mdi/js'
 import { formatTime, productName } from '../../shared/format'
-import { settingsSchema } from '../../shared/schemas'
+import { settingsSchema, splitRecipientAddresses } from '../../shared/schemas'
 import type { AppSettings, MonitorState, Overview } from '../../shared/types'
 
 useHead({ title: '系统设置 · 黄金眼' })
@@ -30,6 +30,9 @@ const monitorError = ref('')
 const mailError = ref('')
 const testError = ref('')
 const testFields = computed(() => settings.data.value?.mailStatus)
+const savedRecipients = computed(() =>
+  splitRecipientAddresses(settings.data.value?.recipientAddress ?? ''),
+)
 const mailHeading = computed(() => {
   const status = testFields.value
   if (!status) return '正在读取配置'
@@ -120,7 +123,7 @@ function editMail() {
     smtpPassword: '',
     clearSmtpPassword: false,
     fromAddress: saved.fromAddress,
-    recipientAddress: saved.recipientAddress,
+    recipientAddress: savedRecipients.value.join('\n'),
   })
   mailError.value = ''
   mailOpen.value = true
@@ -286,9 +289,9 @@ async function sendTestMail() {
           {{ testFields.lastTest.message }}
         </p>
       </div>
-      <dl v-if="settings.data.value?.recipientAddress" class="manage-mail-recipient">
+      <dl v-if="savedRecipients.length" class="manage-mail-recipient">
         <dt class="small muted">收件邮箱</dt>
-        <dd>{{ settings.data.value.recipientAddress }}</dd>
+        <dd v-for="address in savedRecipients" :key="address">{{ address }}</dd>
       </dl>
       <p
         v-if="testError && testError !== testFields?.lastTest?.message"
@@ -342,12 +345,15 @@ async function sendTestMail() {
           </button>
         </header>
         <form class="manage-editor-form" @submit.prevent="saveMail">
-          <v-text-field
+          <v-textarea
             v-model="mail.recipientAddress"
             label="收件邮箱"
-            type="email"
-            autocomplete="email"
-            hide-details="auto"
+            hint="每行一个，也可用逗号分隔。多个地址使用密送。"
+            persistent-hint
+            rows="3"
+            max-rows="6"
+            auto-grow
+            autocomplete="off"
             autofocus
           />
           <v-text-field

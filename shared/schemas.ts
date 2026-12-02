@@ -1,4 +1,4 @@
-/** 檔案功能：以 Zod 驗證報價、行情、設定與清理介面；拒絕多餘欄位及非法輸入，回傳簡體中文錯誤。相關檔案：shared/types.ts、server/api。 */
+/** 檔案功能：校驗報價、提醒、設定與清理請求。收件欄支援多個地址並統一格式，回應簡體中文校驗訊息。 */
 import { z } from 'zod'
 import { PRODUCT_CODE, PRODUCT_CODES } from './types'
 import { calendarDay, validCalendarDay } from './dates'
@@ -50,6 +50,24 @@ export const updateAlertSchema = z.union([
   ruleSchema,
 ])
 const address = z.union([z.literal(''), z.email({ error: '请输入有效邮箱地址。' })])
+
+/** 解析單一地址或以逗號、分號、換行分隔的清單，保留原順序並去除重複。 */
+export function splitRecipientAddresses(value: string): string[] {
+  return [
+    ...new Set(
+      value
+        .split(/[,，;；\r\n]+/)
+        .map((item) => item.trim())
+        .filter(Boolean),
+    ),
+  ]
+}
+
+const recipientList = z
+  .string()
+  .transform(splitRecipientAddresses)
+  .pipe(z.array(z.email({ error: '请输入有效的收件邮箱地址。' })))
+  .transform((recipients) => recipients.join(', '))
 export const settingsSchema = z
   .object({
     monitoringEnabled: z.boolean().optional(),
@@ -76,7 +94,7 @@ export const settingsSchema = z
     smtpPassword: z.string().max(4096).optional(),
     clearSmtpPassword: z.boolean().optional(),
     fromAddress: address.optional(),
-    recipientAddress: address.optional(),
+    recipientAddress: recipientList.optional(),
   })
   .strict()
   .refine((value) => !value.clearSmtpPassword || !value.smtpPassword, {

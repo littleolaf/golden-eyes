@@ -1,4 +1,4 @@
-/** 檔案功能：SQLite 增量遷移。Store 備份並執行 SQL；第六版保留原提醒和寄送狀態，加入提醒模式、達標時間及寄送批次。 */
+/** 檔案功能：SQLite 增量遷移。Store 備份並執行 SQL；第七版在提醒事件保存另一個價種，可從尚存的原報價或同筆事件回填。 */
 export const migrations = [
   {
     version: 1,
@@ -137,6 +137,23 @@ CREATE INDEX events_queue ON alert_events(status, next_attempt_at);
 CREATE INDEX events_product ON alert_events(product, id);
 CREATE INDEX events_delivery_batch ON alert_events(delivery_batch_id) WHERE delivery_batch_id IS NOT NULL;
 CREATE UNIQUE INDEX events_legacy_quote ON alert_events(rule_id, quote_id) WHERE rule_mode='legacy';
+`,
+  },
+  {
+    version: 7,
+    sql: `
+ALTER TABLE alert_events ADD COLUMN counterpart_price_cents INTEGER CHECK(counterpart_price_cents > 0);
+UPDATE alert_events AS event
+SET counterpart_price_cents = coalesce(
+  (SELECT CASE event.price_type WHEN 'buy' THEN quote.redeem_price_cents WHEN 'redeem' THEN quote.buy_price_cents END
+   FROM gold_quotes AS quote WHERE quote.id=event.quote_id AND quote.product=event.product
+   AND event.price_cents=CASE event.price_type WHEN 'buy' THEN quote.buy_price_cents WHEN 'redeem' THEN quote.redeem_price_cents END),
+  (SELECT sibling.price_cents FROM alert_events AS sibling
+   WHERE sibling.delivery_batch_id=event.delivery_batch_id AND sibling.product=event.product
+   AND sibling.collected_at=event.collected_at AND sibling.price_cents>0
+   AND sibling.price_type=CASE event.price_type WHEN 'buy' THEN 'redeem' WHEN 'redeem' THEN 'buy' END
+   ORDER BY sibling.id LIMIT 1)
+);
 `,
   },
 ]

@@ -110,6 +110,8 @@ export interface NotificationEvent {
   conditionLabel: string
   previousPriceCents: number
   priceCents: number
+  /** 觸發當時另一個價種的價格。無法從舊紀錄回填時為空。 */
+  counterpartPriceCents: number | null
   collectedAt: string
   createdAt: string
   status: NotificationStatus

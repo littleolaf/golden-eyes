@@ -1,5 +1,6 @@
-/** 檔案功能：驗證新版提醒、同筆郵件批次、設定版本和第六版備份；使用固定時鐘、暫存 SQLite 和模擬寄送。 */
+/** 檔案功能：使用固定時鐘、暫存 SQLite 與模擬 SMTP 驗證提醒規則、同筆批次、多收件人、價格快照及舊庫升級。 */
 import Database from 'better-sqlite3'
+import nodemailer from 'nodemailer'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -8,7 +9,8 @@ import { migrations } from '../server/database/migrations'
 import { Store } from '../server/database/store'
 import { Application } from '../server/services/application'
 import { MailError } from '../server/services/errors'
-import type { MailMessage, MailService } from '../server/services/mailer'
+import { alertMessage, SmtpMailer, type MailService } from '../server/services/mailer'
+import { settingsSchema } from '../shared/schemas'
 import { ACCUMULATION_PRODUCT_CODE, PRODUCT_CODE, type PriceAlertInput } from '../shared/types'
 
 let folder: string
@@ -181,9 +183,16 @@ describe('同笔邮件与设置', () => {
     const { alarm } = pair(app.store)
     await Promise.all([app.dispatchMail(), app.dispatchMail()])
     expect(send).toHaveBeenCalledTimes(1)
-    const message: MailMessage = send.mock.calls[0]![1]
-    expect(message.text).toContain('买入价追踪')
-    expect(message.text).toContain('买入价到价提醒')
+    const message = send.mock.calls[0]![1]
+    expect(message.subject).toBe('金价提醒小助手｜如意金积存')
+    expect(message.text.split('\n')).toEqual([
+      '采集时间：2026/12/01 10:01:00（北京时间）',
+      '产品：如意金积存',
+      '买入价：799.00 元/克',
+      '赎回价：790.00 元/克',
+    ])
+    expect(message.html.match(/<p>/g)).toHaveLength(4)
+    expect(message.html).not.toMatch(/提醒条件|原追踪基准|黄金眼/)
     expect(app.store.getRule(alarm.id)?.completedAt).toBeTruthy()
     const rows = app.store.notifications().rows
     expect(rows).toHaveLength(2)
@@ -203,7 +212,7 @@ describe('同笔邮件与设置', () => {
     app.store.updateRule(tracking.id, { enabled: false }, stamp())
     await app.dispatchMail()
     expect(send).toHaveBeenCalledTimes(1)
-    expect(send.mock.calls[0]![1].text).not.toContain('买入价追踪')
+    expect(send.mock.calls[0]![1].text).toContain('买入价：799.00 元/克')
     expect(app.store.notifications().rows).toMatchObject([
       { ruleId: alarm.id, status: 'sent' },
       { ruleId: tracking.id, status: 'cancelled' },
@@ -225,6 +234,89 @@ describe('同笔邮件与设置', () => {
     restarted.store.retryMail(rows[0]!.id)
     await restarted.dispatchMail()
     expect(send).toHaveBeenCalledTimes(1)
+  })
+
+  it('历史报价移出队列后仍使用触发时的两种价格', async () => {
+    const send = vi.fn<MailService['send']>().mockResolvedValue(undefined)
+    const app = openApp(send)
+    app.store.updateSettings(smtp, stamp())
+    app.store.createPriceAlert({ ...baseAlert, mode: 'once', priceType: 'redeem' }, stamp())
+    quote(app.store, 81920, 80010)
+    for (let index = 0; index < 10; index++) quote(app.store, 82100 + index, 80200)
+    const event = app.store.notifications().rows[0]!
+    expect(event).toMatchObject({ quoteId: null, priceCents: 80010, counterpartPriceCents: 81920 })
+    await app.dispatchMail()
+    expect(send.mock.calls[0]![1].text.split('\n').slice(-2)).toEqual([
+      '买入价：819.20 元/克',
+      '赎回价：800.10 元/克',
+    ])
+  })
+
+  it('收件列表校验、去重和保存，单地址继续使用普通收件人', async () => {
+    const parsed = settingsSchema.parse({
+      ...smtp,
+      recipientAddress: ' first@example.com，\nsecond@example.com; first@example.com ',
+    })
+    expect(parsed.recipientAddress).toBe('first@example.com, second@example.com')
+    expect(settingsSchema.safeParse({ recipientAddress: 'a@example.com\nwrong' }).success).toBe(
+      false,
+    )
+    const sendMail = vi.fn().mockResolvedValue({ accepted: [smtp.recipientAddress] })
+    const transport = vi.spyOn(nodemailer, 'createTransport').mockReturnValue({
+      sendMail,
+      close: vi.fn(),
+    } as unknown as ReturnType<typeof nodemailer.createTransport>)
+    cleanups.push(() => {
+      transport.mockRestore()
+    })
+    const mailer = new SmtpMailer()
+    const app = openApp((settings, mail) => mailer.send(settings, mail))
+    expect(app.store.updateSettings(parsed, stamp()).recipientAddress).toBe(parsed.recipientAddress)
+    app.store.updateSettings(settingsSchema.parse(smtp), stamp())
+    await app.sendTestEmail()
+    expect(sendMail.mock.calls[0]![0]).toMatchObject({
+      from: { name: '金价提醒小助手', address: smtp.fromAddress },
+      to: smtp.recipientAddress,
+      subject: '金价提醒小助手｜测试邮件',
+    })
+    expect(sendMail.mock.calls[0]![0]).not.toHaveProperty('bcc')
+  })
+
+  it('多地址使用密送，全部受理后完成，部分受理待确认并且不会自动重发', async () => {
+    const recipients = ['first@example.com', 'second@example.com']
+    const sendMail = vi
+      .fn()
+      .mockResolvedValueOnce({ accepted: recipients })
+      .mockResolvedValueOnce({ accepted: [recipients[0]], rejected: [recipients[1]] })
+    const transport = vi.spyOn(nodemailer, 'createTransport').mockReturnValue({
+      sendMail,
+      close: vi.fn(),
+    } as unknown as ReturnType<typeof nodemailer.createTransport>)
+    cleanups.push(() => {
+      transport.mockRestore()
+    })
+    const mailer = new SmtpMailer()
+    const app = openApp((settings, mail) => mailer.send(settings, mail))
+    app.store.updateSettings(
+      settingsSchema.parse({ ...smtp, recipientAddress: recipients.join('\n') }),
+      stamp(),
+    )
+    await app.sendTestEmail()
+    expect(app.store.getSettings().mailStatus.lastTest?.outcome).toBe('accepted')
+    pair(app.store)
+    await app.dispatchMail()
+    await app.dispatchMail()
+    expect(sendMail).toHaveBeenCalledTimes(2)
+    for (const [envelope] of sendMail.mock.calls) {
+      expect(envelope).toMatchObject({ bcc: recipients })
+      expect(envelope).not.toHaveProperty('to')
+    }
+    const rows = app.store.notifications().rows
+    expect(rows).toHaveLength(2)
+    for (const row of rows) {
+      expect(row).toMatchObject({ status: 'uncertain', attemptCount: 1 })
+      expect(row.lastError).toContain('1/2')
+    }
   })
 
   it('查价设置不影响已保存邮件的测试状态，更换连接资料后清除旧结果', async () => {
@@ -260,7 +352,7 @@ describe('同笔邮件与设置', () => {
   })
 })
 
-it('第五版 WAL 备份包含现有触发记录，第六版保留旧规则和发送状态', () => {
+it('第五版 WAL 备份包含现有触发记录，升级保留旧规则和发送状态', () => {
   const path = join(folder, 'old.sqlite3')
   const old = new Database(path)
   try {
@@ -292,10 +384,61 @@ it('第五版 WAL 备份包含现有触发记录，第六版保留旧规则和�
     }
     expect(upgraded.getRule(1)).toMatchObject({ mode: 'legacy', completedAt: null })
     expect(upgraded.notifications().rows).toMatchObject([
-      { status: 'uncertain', attemptCount: 2, ruleMode: 'legacy', deliveryBatchId: null },
+      {
+        status: 'uncertain',
+        attemptCount: 2,
+        ruleMode: 'legacy',
+        deliveryBatchId: null,
+        counterpartPriceCents: null,
+      },
     ])
     expect(old.pragma('foreign_key_check')).toEqual([])
-    expect(old.pragma('user_version', { simple: true })).toBe(6)
+    expect(old.pragma('user_version', { simple: true })).toBe(7)
+    expect(alertMessage(upgraded.notifications().rows[0]!).text).toContain('赎回价：—')
+  } finally {
+    old.close()
+  }
+})
+
+it('第六版事件从原报价或同一笔的相反价种事件恢复另一种价格', () => {
+  const path = join(folder, 'snapshot.sqlite3')
+  const old = new Database(path)
+  try {
+    for (const migration of migrations.filter(({ version }) => version <= 6))
+      old.exec(migration.sql)
+    old.pragma('user_version=6')
+    old.prepare('INSERT INTO market_archive_state(id,completed_at) VALUES(1,?)').run(stamp())
+    old
+      .prepare(
+        "INSERT INTO gold_quotes(id,product,buy_price_cents,redeem_price_cents,collected_at,source) VALUES(1,?,?,?,?,'manual')",
+      )
+      .run(PRODUCT_CODE, 79923, 78917, stamp())
+    old
+      .prepare(
+        "INSERT INTO alert_rules(id,name,price_type,condition,threshold_cents,created_at,updated_at) VALUES(1,'原规则','buy','lte',80000,?,?),(2,'原规则','redeem','gte',80000,?,?)",
+      )
+      .run(stamp(), stamp(), stamp(), stamp())
+    const event = old.prepare(
+      "INSERT INTO alert_events(rule_id,quote_id,rule_name,price_type,condition_label,previous_price_cents,price_cents,collected_at,created_at,status,product,delivery_batch_id) VALUES(?,?,'原规则',?,'到价',80000,?,?,?,'uncertain',?,?)",
+    )
+    event.run(1, 1, 'buy', 79923, stamp(), stamp(), PRODUCT_CODE, null)
+    event.run(1, null, 'buy', 79921, stamp(), stamp(), PRODUCT_CODE, 'same-query')
+    event.run(2, null, 'redeem', 79920, stamp(), stamp(), PRODUCT_CODE, 'same-query')
+    const upgraded = openStore(path)
+    expect(upgraded.notifications().rows).toMatchObject([
+      { priceCents: 79920, counterpartPriceCents: 79921 },
+      { priceCents: 79921, counterpartPriceCents: 79920 },
+      { priceCents: 79923, counterpartPriceCents: 78917 },
+    ])
+    const backup = new Database(upgraded.migrationBackupPath!, { readonly: true })
+    try {
+      expect(backup.pragma('user_version', { simple: true })).toBe(6)
+      expect(backup.prepare('SELECT count(*) AS count FROM alert_events').get()).toEqual({
+        count: 3,
+      })
+    } finally {
+      backup.close()
+    }
   } finally {
     old.close()
   }
@@ -305,9 +448,9 @@ it('持有写锁后重读迁移版本，热重载的另一实例已经升级时�
   const path = join(folder, 'reload.sqlite3')
   const peer = new Database(path)
   try {
-    for (const migration of migrations.filter(({ version }) => version <= 5))
+    for (const migration of migrations.filter(({ version }) => version <= 6))
       peer.exec(migration.sql)
-    peer.pragma('user_version=5')
+    peer.pragma('user_version=6')
     peer.prepare('INSERT INTO market_archive_state(id,completed_at) VALUES(1,?)').run(stamp())
     let advanced = false
     const opened = new Store(path, () => {
@@ -315,13 +458,13 @@ it('持有写锁后重读迁移版本，热重载的另一实例已经升级时�
         advanced = true
         peer.transaction(() => {
           peer.exec(migrations.at(-1)!.sql)
-          peer.pragma('user_version=6')
+          peer.pragma('user_version=7')
         })()
       }
       return stamp()
     })
     cleanups.push(() => opened.close())
-    expect(peer.pragma('user_version', { simple: true })).toBe(6)
+    expect(peer.pragma('user_version', { simple: true })).toBe(7)
     expect(peer.pragma('foreign_key_check')).toEqual([])
     expect(opened.listRules()).toEqual([])
   } finally {

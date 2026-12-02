@@ -92,8 +92,13 @@ describe('两种黄金产品', () => {
       previousPriceCents: 89047,
       priceCents: 89040,
     })
-    expect(alertMessage([event]).subject).toContain('积存金')
-    expect(alertMessage([event]).text).toContain('黄金产品：积存金')
+    const mail = alertMessage(event)
+    expect(mail.subject).toBe('金价提醒小助手｜积存金')
+    expect(mail.text.split('\n').slice(1)).toEqual([
+      '产品：积存金',
+      '主动积存价：890.40 元/克',
+      '赎回价：870.40 元/克',
+    ])
     expect(service.overview(PRODUCT_CODE).quote?.buyPriceCents).toBe(89900)
     expect(service.overview(ACCUMULATION_PRODUCT_CODE).quote?.buyPriceCents).toBe(89040)
     expect(service.store.listRules(PRODUCT_CODE)).toHaveLength(1)
@@ -172,7 +177,7 @@ describe('两种黄金产品', () => {
     expect(service.store.getMonitor(PRODUCT_CODE).nextRunAt).toBe('2026-10-08T10:08:06.000Z')
     expect(service.store.latestQuote(ACCUMULATION_PRODUCT_CODE)).toBeNull()
     const upgraded = new Database(join(directory, 'products.sqlite3'), { readonly: true })
-    expect(upgraded.pragma('user_version', { simple: true })).toBe(6)
+    expect(upgraded.pragma('user_version', { simple: true })).toBe(7)
     expect(
       upgraded
         .prepare("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'")
