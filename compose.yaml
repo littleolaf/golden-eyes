@@ -1,7 +1,7 @@
-# 使用已匯入的 golden-eyes:nas 鏡像，將 SQLite 與備份寫入 Compose 專案的 data 目錄。
+# 使用已匯入的 golden-eyes:nas-v3 鏡像，將 SQLite 與備份寫入 Compose 專案的 data 目錄。
 services:
   golden-eyes:
-    image: golden-eyes:nas
+    image: golden-eyes:nas-v3
     pull_policy: never
     restart: unless-stopped
     ports:

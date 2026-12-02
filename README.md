@@ -40,17 +40,19 @@ npm run dev
 在电脑上打开 Docker Desktop，使用 Linux 容器模式。在项目目录执行以下两条命令。
 
 ```powershell
-docker buildx build --platform linux/amd64 --load -t golden-eyes:nas .
-docker image save -o golden-eyes-amd64.tar golden-eyes:nas
+docker buildx build --platform linux/amd64 --load -t golden-eyes:nas-v3 .
+docker image save -o golden-eyes-amd64-v3.tar golden-eyes:nas-v3
 ```
 
 ### 导入绿联 NAS
 
-1. 用 NAS 的「文件管理」上传 `golden-eyes-amd64.tar`。打开「Docker → 镜像 → 本地镜像 → 添加镜像 → 从 NAS 导入」，选择该文件。 [绿联镜像导入说明](https://support.ugnas.com/detail/article/zh-CN/290)
-2. 在「Docker → 项目」创建 `golden-eyes`。在页面显示的项目目录下创建 `data`，确保容器用户 `node`（UID/GID `1000:1000`）可写入，再粘贴项目配置并点击「立即部署」。 [compose.yaml](compose.yaml) · [绿联 Compose 指南](https://support.ugnas.com/detail/article/zh-CN/411)
+1. 用 NAS 的「文件管理」上传 `golden-eyes-amd64-v3.tar`。打开「Docker → 镜像 → 本地镜像 → 添加镜像 → 从 NAS 导入」，选择该文件。 [绿联镜像导入说明](https://support.ugnas.com/detail/article/zh-CN/290)
+2. 在「Docker → 项目」创建 `golden-eyes`，粘贴项目配置并点击「立即部署」。已有项目可以在原项目中将镜像改为 `golden-eyes:nas-v3`，继续使用已有的 `data` 挂载。 [compose.yaml](compose.yaml) · [绿联 Compose 指南](https://support.ugnas.com/detail/article/zh-CN/411)
 3. 在浏览器访问 `http://NAS的局域网IP:3333`。如果 NAS 的 3333 端口已占用，修改 Compose 端口映射左侧的数字，并用新端口访问。
 
-`./data:/app/data` 把绿联 Docker 项目下的 `data` 目录挂载到容器。数据库和升级备份分别保存在 `data/golden_eyes.sqlite3` 和 `data/backups/`。已经用命名卷运行过的实例，先停止旧容器并备份 `/app/data`，再将备份中的数据文件迁入 `data`。
+`./data:/app/data` 把绿联 Docker 项目下的 `data` 目录挂载给容器。数据库和升级备份分别保存在 `data/golden_eyes.sqlite3` 和 `data/backups/`。镜像启动时会准备数据库所需的写权限，并以非 root 帐号运行服务。如日志仍提示目录不可写，在绿联 Docker 内核对容器的 `/app/data` 是否映射到预期的文件夹，并检查是否设为读写。 [绿联挂载权限说明](https://support.ugnas.com/detail/article/zh-CN/356)
+
+从 UGREENlink 远程打开容器时，应用会识别浏览器的同源提交。如果代理省略了浏览器的同源标记，可在 Docker 项目的 `environment` 中将 `GOLDEN_EYES_PUBLIC_ORIGIN` 设为浏览器地址栏显示的外网网址。
 
 ## 项目结构
 

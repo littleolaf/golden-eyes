@@ -30,3 +30,5 @@ backups
 coverage
 *.sqlite3*
 /golden-eyes-amd64.tar
+/golden-eyes-amd64-v2.tar
+/golden-eyes-amd64-v3.tar
