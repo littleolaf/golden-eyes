@@ -29,3 +29,4 @@ backups
 .npm-cache
 coverage
 *.sqlite3*
+/golden-eyes-amd64.tar

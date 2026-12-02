@@ -1,0 +1,17 @@
+# Docker 建置只讀取原始碼、公開資源、套件清單及 Nuxt 設定。
+**
+!package.json
+!package-lock.json
+!nuxt.config.ts
+!tsconfig.json
+!eslint.config.mjs
+!app/
+!app/**
+!server/
+!server/**
+!shared/
+!shared/**
+!public/
+!public/**
+**/.env*
+**/*.sqlite3*
