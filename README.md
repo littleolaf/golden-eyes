@@ -2,6 +2,8 @@
 
 黄金眼用于持续跟踪工商银行的如意金积存和积存金报价。服务可放在 NAS 或常开的电脑上，后台定时查价、保存历史，并在达到设定条件时发送邮件。
 
+![黄金眼金价监控页面](docs/images/dashboard.png)
+
 ## 主要功能
 
 - **金价监控**显示最新报价、价格走势和最近查价状态，也可手动查价。
@@ -33,7 +35,7 @@ npm run dev
 
 ## NAS 部署
 
-绿联 DXP4800 Plus 使用 Intel 处理器，打包时选 `linux/amd64`。Node.js 和应用都随镜像提供，NAS 上只需安装 UGOS Pro 的「Docker」应用。 [DXP4800 Plus 规格](https://ai.ugreen.com/products/ugreen-nasync-dxp4800-plus-nas-storage)
+绿联 DXP4800 Plus 使用 Intel 处理器，打包时选 `linux/amd64`。Node.js 和应用都随镜像提供，NAS 上只需安装 UGOS Pro 的「Docker」应用。
 
 ### 打包镜像
 
