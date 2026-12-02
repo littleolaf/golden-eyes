@@ -1,8 +1,8 @@
 <!-- 檔案功能：獨立呈現買入或贖回面板，依產品、報價及規則顯示追蹤基準、價差與一次性目標；向上傳遞編輯、啟停及刪除操作。 -->
 <script setup lang="ts">
 import { mdiPencilOutline, mdiPlus, mdiTrashCanOutline } from '@mdi/js'
-import { formatPrice, priceTypeLabel } from '../../shared/format'
-import type { AlertRule, PriceType, ProductCode } from '../../shared/types'
+import { formatPrice, priceTypeLabel } from '#shared/format'
+import type { AlertRule, PriceType, ProductCode } from '#shared/types'
 
 const props = defineProps<{
   product: ProductCode

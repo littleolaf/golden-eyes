@@ -20,9 +20,9 @@ import type {
   MarketMode,
   MarketPriceType,
   ProductCode,
-} from '../../shared/types'
-import { formatPrice, formatTime, productName } from '../../shared/format'
-import { MA_PERIODS, marketPriceLabels } from '../../shared/market'
+} from '#shared/types'
+import { formatPrice, formatTime, productName } from '#shared/format'
+import { MA_PERIODS, marketPriceLabels } from '#shared/market'
 import { useGoldChart } from '../composables/useGoldChart'
 
 use([

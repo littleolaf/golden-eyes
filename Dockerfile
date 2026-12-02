@@ -3,6 +3,12 @@ FROM node:24-bookworm-slim AS build
 WORKDIR /app
 ENV NUXT_TELEMETRY_DISABLED=1
 
+# 建置 better-sqlite3 時需要 Python、Make 與 C++ 編譯器，並使用基底鏡像內的 Node 標頭。
+ENV npm_package_config_node_gyp_nodedir=/usr/local
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends python3 make g++ \
+    && rm -rf /var/lib/apt/lists/*
+
 COPY . .
 RUN npm ci --no-audit --no-fund
 RUN npm run build

@@ -1,6 +1,6 @@
 <!-- 文件功能：中文图表与历史的快捷日期范围选择；原位切换筛选条件，不重建图表或页面。 -->
 <script setup lang="ts">
-import type { HistoryPreset } from '../../shared/types'
+import type { HistoryPreset } from '#shared/types'
 defineProps<{ custom?: boolean }>()
 const model = defineModel<HistoryPreset | 'custom'>({ required: true })
 const options: { value: HistoryPreset; label: string }[] = [

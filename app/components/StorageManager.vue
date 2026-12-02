@@ -7,10 +7,10 @@ import {
   type HistoryCleanupFilter,
   type HistoryCleanupPreview,
   type HistoryCleanupResult,
-} from '../../shared/types'
-import { cleanupPreviewSchema } from '../../shared/schemas'
-import { formatBytes, formatTime, productName } from '../../shared/format'
-import { calendarDay } from '../../shared/dates'
+} from '#shared/types'
+import { cleanupPreviewSchema } from '#shared/schemas'
+import { formatBytes, formatTime, productName } from '#shared/format'
+import { calendarDay } from '#shared/dates'
 const { product } = useProductSelection()
 const { notify } = useFeedback()
 const storage = await useFetch<StorageStats>('/api/storage')

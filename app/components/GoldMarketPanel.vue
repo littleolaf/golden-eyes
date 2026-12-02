@@ -4,9 +4,9 @@ import { computed, ref, toRef } from 'vue'
 import { mdiRefresh, mdiArrowRight } from '@mdi/js'
 import type { GoldHistoryModel } from '../composables/useGoldHistory'
 import { useGoldChart } from '../composables/useGoldChart'
-import { formatPrice, formatTime, productName } from '../../shared/format'
-import { MA_PERIODS, marketPriceLabels } from '../../shared/market'
-import type { MarketMode, MarketRange, ProductCode } from '../../shared/types'
+import { formatPrice, formatTime, productName } from '#shared/format'
+import { MA_PERIODS, marketPriceLabels } from '#shared/market'
+import type { MarketMode, MarketRange, ProductCode } from '#shared/types'
 
 const props = defineProps<{
   product: ProductCode

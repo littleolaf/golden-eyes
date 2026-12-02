@@ -2,7 +2,7 @@
 <script setup lang="ts">
 import { mdiClose, mdiPencilOutline, mdiTrashCanOutline } from '@mdi/js'
 import AlertDirectionCard from '../components/AlertDirectionCard.vue'
-import { calendarDay } from '../../shared/dates'
+import { calendarDay } from '#shared/dates'
 import {
   formatPrice,
   formatTime,
@@ -10,8 +10,8 @@ import {
   parsePriceInput,
   priceTypeLabel,
   ruleConditionLabel,
-} from '../../shared/format'
-import { ruleSchema } from '../../shared/schemas'
+} from '#shared/format'
+import { ruleSchema } from '#shared/schemas'
 import {
   PRODUCTS,
   type AlertMode,
@@ -23,7 +23,7 @@ import {
   type PriceType,
   type ProductCode,
   type RuleUpdate,
-} from '../../shared/types'
+} from '#shared/types'
 
 useHead({ title: '价格提醒 · 黄金眼' })
 const { product } = useProductSelection()

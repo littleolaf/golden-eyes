@@ -1,10 +1,10 @@
 <!-- 檔案功能：雙產品最新報價、共用歷史行情圖表與最近提醒；保留既有報價及玻璃佈局。輸入為概覽與 useGoldHistory，輸出穩定的產品快取畫面；輪詢只讀本地 API。 -->
 <script setup lang="ts">
 import { mdiRefresh } from '@mdi/js'
-import { PRODUCT_CODE, type Overview, type ProductCode } from '../../shared/types'
+import { PRODUCT_CODE, type Overview, type ProductCode } from '#shared/types'
 import { useGoldHistory } from '../composables/useGoldHistory'
 import GoldMarketPanel from '../components/GoldMarketPanel.vue'
-import { formatPrice, formatTime, notificationLabels, productName } from '../../shared/format'
+import { formatPrice, formatTime, notificationLabels, productName } from '#shared/format'
 useHead({ title: '金价监控 · 黄金眼' })
 const { product } = useProductSelection()
 const {

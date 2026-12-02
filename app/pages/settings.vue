@@ -1,9 +1,9 @@
 <!-- 檔案功能：依序呈現採集、SMTP 與資料管理。郵件支援多個收件地址，採集和郵件各自保存，資料清理由 StorageManager 預覽確認。 -->
 <script setup lang="ts">
 import { mdiClose } from '@mdi/js'
-import { formatTime, productName } from '../../shared/format'
-import { settingsSchema, splitRecipientAddresses } from '../../shared/schemas'
-import type { AppSettings, MonitorState, Overview } from '../../shared/types'
+import { formatTime, productName } from '#shared/format'
+import { settingsSchema, splitRecipientAddresses } from '#shared/schemas'
+import type { AppSettings, MonitorState, Overview } from '#shared/types'
 
 useHead({ title: '系统设置 · 黄金眼' })
 const [settings, overview] = await Promise.all([

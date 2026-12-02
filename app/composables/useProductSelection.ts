@@ -1,5 +1,5 @@
 /** 文件功能：跨页面保存黄金产品选择；偏好只影响页面查询，不改变两种产品的后台采集。 */
-import { PRODUCT_CODE, PRODUCT_CODES, type ProductCode } from '../../shared/types'
+import { PRODUCT_CODE, PRODUCT_CODES, type ProductCode } from '#shared/types'
 export function useProductSelection() {
   const saved = useCookie<ProductCode>('golden-eyes-product', {
     default: () => PRODUCT_CODE,

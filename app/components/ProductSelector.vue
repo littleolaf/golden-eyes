@@ -1,6 +1,6 @@
 <!-- 文件功能：两种工行黄金产品的中文切换按钮；键盘可操作，明确标记当前选择。 -->
 <script setup lang="ts">
-import { PRODUCTS, type ProductCode } from '../../shared/types'
+import { PRODUCTS, type ProductCode } from '#shared/types'
 const model = defineModel<ProductCode>({ required: true })
 </script>
 <template>

@@ -6,7 +6,7 @@
  */
 import { computed, watch, type Ref } from 'vue'
 import { useFetch, useState } from '#app'
-import { calendarDay } from '../../shared/dates'
+import { calendarDay } from '#shared/dates'
 import {
   PRODUCT_CODE,
   ACCUMULATION_PRODUCT_CODE,
@@ -17,7 +17,7 @@ import {
   type MarketPriceType,
   type MarketRange,
   type ProductCode,
-} from '../../shared/types'
+} from '#shared/types'
 import { useVisiblePolling } from './useVisiblePolling'
 
 interface Controls {

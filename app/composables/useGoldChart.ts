@@ -7,14 +7,14 @@ import {
   marketSummary,
   movingAverages,
   quoteMarketDay,
-} from '../../shared/market'
+} from '#shared/market'
 import {
   PRODUCT_CODE,
   type MarketChartResponse,
   type MarketMode,
   type MarketPriceType,
   type ProductCode,
-} from '../../shared/types'
+} from '#shared/types'
 
 /** 周月使用完整日歸檔聚合，均線先計算再縮放，避免視窗左端丟失預熱資料。 */
 export function useGoldChart(

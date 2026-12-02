@@ -1,8 +1,8 @@
 <!-- 檔案功能：共用行情圖表、如意金最近十次變價與積存金當日查詢明細。輸入為 useGoldHistory；輸出為分頁表格與保留範圍 CSV，圖表周期不改變明細範圍。相關檔案：GoldMarketPanel、quotes/history.get.ts；所有時間為北京時間。 -->
 <script setup lang="ts">
 import { mdiDownload } from '@mdi/js'
-import { formatPrice, formatTime, productName } from '../../shared/format'
-import { PRODUCT_CODE } from '../../shared/types'
+import { formatPrice, formatTime, productName } from '#shared/format'
+import { PRODUCT_CODE } from '#shared/types'
 import { useGoldHistory } from '../composables/useGoldHistory'
 import GoldMarketPanel from '../components/GoldMarketPanel.vue'
 useHead({ title: '历史记录 · 黄金眼' })
